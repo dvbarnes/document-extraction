@@ -86,6 +86,10 @@ The web app needs no configuration for local development. See
 ## Checks
 
 These are the same checks that CI runs ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+To run all of them with one command, use `make check`. It starts PostgreSQL if
+needed. `make check-backend` and `make check-frontend` run one side only.
+
+Or run them step by step:
 
 ```sh
 # Backend. Database tests need PostgreSQL running and TEST_DATABASE_URL set.
