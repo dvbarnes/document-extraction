@@ -18,7 +18,19 @@ results side by side with the source document.
 
 ## Run it locally
 
-From a clean checkout, in three terminals:
+From the repository root:
+
+```sh
+make dev
+```
+
+This starts PostgreSQL and object storage, installs dependencies, runs
+migrations, then runs the API and web app together. Open
+http://localhost:5173 for the app and http://localhost:8000/docs for the API.
+Press Ctrl+C to stop the API and web app. `make down` stops the containers.
+Run `make help` for the other commands.
+
+To run the steps by hand instead, use three terminals:
 
 ```sh
 # 1. PostgreSQL and object storage
