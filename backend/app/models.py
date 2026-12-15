@@ -218,7 +218,10 @@ class ExtractionSchemaVersion(Base):
 
 # --- Extraction runs and results ------------------------------------------------
 
-RUN_STATUSES = ("queued", "running", "succeeded", "failed", "canceled")
+# Run states. PostgreSQL is the source of truth; see app/jobs/states.py for the
+# allowed transitions.
+RUN_STATUSES = ("queued", "processing", "ready_for_review", "failed", "canceled")
+STAGE_STATUSES = ("pending", "processing", "completed", "failed")
 
 
 class ExtractionRun(Base):
@@ -231,7 +234,20 @@ class ExtractionRun(Base):
     document_version_id: Mapped[uuid.UUID] = mapped_column(index=True)
     schema_version_id: Mapped[uuid.UUID] = mapped_column(index=True)
     status: Mapped[str] = mapped_column(String(20), server_default="queued")
+    # Safe, user-facing failure details. Never raw exception text.
+    error_code: Mapped[str | None] = mapped_column(String(50))
     error_message: Mapped[str | None] = mapped_column(Text)
+    # Client-supplied key that makes run creation idempotent within a workspace.
+    idempotency_key: Mapped[str | None] = mapped_column(String(200))
+    current_stage: Mapped[str | None] = mapped_column(String(30))
+    # Incremented on every worker claim. A worker that lost its claim (crash
+    # recovery handed the run to someone else) can no longer write.
+    claim_generation: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    lease_expires_at: Mapped[datetime | None]
+    # Do not process before this time (retry backoff).
+    next_attempt_at: Mapped[datetime | None]
+    # When a task was last sent to the queue. Null means "needs sending".
+    dispatched_at: Mapped[datetime | None]
     requested_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _updated_at()
@@ -248,7 +264,43 @@ class ExtractionRun(Base):
             ["extraction_schema_versions.workspace_id", "extraction_schema_versions.id"],
         ),
         UniqueConstraint("workspace_id", "id"),
+        UniqueConstraint("workspace_id", "idempotency_key"),
         CheckConstraint(_in_values("status", RUN_STATUSES), name="status_valid"),
+        CheckConstraint("claim_generation >= 0", name="claim_generation_nonnegative"),
+        Index("ix_extraction_runs_status_dispatch", "status", "dispatched_at"),
+    )
+
+
+class RunStage(Base):
+    """Progress of one pipeline stage (parsing, extraction, validation) of a run."""
+
+    __tablename__ = "run_stages"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    workspace_id: Mapped[uuid.UUID] = _workspace_id()
+    run_id: Mapped[uuid.UUID] = mapped_column(index=True)
+    name: Mapped[str] = mapped_column(String(30))
+    position: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), server_default="pending")
+    # Times this stage was started. Doubles as the fencing token for completion.
+    attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    # Small JSON handed to later stages, e.g. object keys of parsed artifacts.
+    output: Mapped[dict[str, Any] | None]
+    error_code: Mapped[str | None] = mapped_column(String(50))
+    error_message: Mapped[str | None] = mapped_column(Text)
+    started_at: Mapped[datetime | None]
+    completed_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = _updated_at()
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["workspace_id", "run_id"], ["extraction_runs.workspace_id", "extraction_runs.id"]
+        ),
+        UniqueConstraint("run_id", "name"),
+        UniqueConstraint("run_id", "position"),
+        CheckConstraint(_in_values("status", STAGE_STATUSES), name="status_valid"),
+        CheckConstraint("attempts >= 0", name="attempts_nonnegative"),
     )
 
 

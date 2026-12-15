@@ -21,6 +21,7 @@ EXPECTED_TABLES = {
     "extraction_schemas",
     "extraction_schema_versions",
     "extraction_runs",
+    "run_stages",
     "field_results",
     "review_revisions",
     "audit_events",

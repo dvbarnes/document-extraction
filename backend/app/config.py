@@ -7,7 +7,15 @@ file. See ``backend/.env.example`` for documented, safe example values.
 from enum import StrEnum
 from functools import lru_cache
 
-from pydantic import AnyHttpUrl, Field, PostgresDsn, SecretStr, field_validator
+from pydantic import (
+    AnyHttpUrl,
+    Field,
+    PostgresDsn,
+    RedisDsn,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -42,6 +50,35 @@ class Settings(BaseSettings):
 
     # Browser origins allowed to call the API.
     cors_allowed_origins: list[str] = ["http://localhost:5173"]
+
+    # Redis is only the Celery transport. PostgreSQL holds the authoritative job
+    # state, so losing the queue never loses a run (see README, "Background jobs").
+    redis_url: RedisDsn = RedisDsn("redis://localhost:6379/0")
+    # Most times one stage is tried, counting the first try and crash recoveries.
+    job_max_attempts: int = Field(default=3, ge=1, le=10)
+    job_retry_backoff_seconds: int = Field(default=10, ge=1, le=3600)
+    job_retry_backoff_max_seconds: int = Field(default=300, ge=1, le=86400)
+    # Soft time limit for one worker task (all remaining stages of a run). The
+    # hard limit is this plus 30 seconds.
+    job_task_time_limit_seconds: int = Field(default=900, ge=30, le=86400)
+    # How long a worker owns a run without renewing. Must outlast the hard limit.
+    job_lease_seconds: int = Field(default=1200, ge=60, le=172800)
+    # How often the recovery sweep runs, and how long a dispatched run may stay
+    # queued before the sweep sends it again.
+    job_recovery_interval_seconds: int = Field(default=30, ge=5, le=3600)
+    job_dispatch_grace_seconds: int = Field(default=120, ge=5, le=86400)
+
+    @model_validator(mode="after")
+    def _check_job_timings(self) -> "Settings":
+        if self.job_lease_seconds <= self.job_task_time_limit_seconds + 30:
+            raise ValueError(
+                "job_lease_seconds must be greater than job_task_time_limit_seconds + 30"
+            )
+        if self.job_retry_backoff_max_seconds < self.job_retry_backoff_seconds:
+            raise ValueError(
+                "job_retry_backoff_max_seconds must be at least job_retry_backoff_seconds"
+            )
+        return self
 
     @field_validator("database_url")
     @classmethod
