@@ -1,0 +1,57 @@
+# Local development services. Credentials here are for local use only.
+name: document-extraction
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: docex
+      POSTGRES_PASSWORD: docex-local-password
+      POSTGRES_DB: docex
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docex -d docex"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # S3-compatible object storage for PDFs (RustFS). Buckets are private by
+  # default: there is no anonymous access policy.
+  object-storage:
+    image: rustfs/rustfs:latest
+    environment:
+      RUSTFS_ACCESS_KEY: docex-local
+      RUSTFS_SECRET_KEY: docex-local-secret
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+    ports:
+      - "9000:9000"
+    volumes:
+      - object-storage-data:/data
+
+  # Creates the private documents bucket, then exits.
+  object-storage-setup:
+    image: amazon/aws-cli:latest
+    depends_on:
+      - object-storage
+    environment:
+      AWS_ACCESS_KEY_ID: docex-local
+      AWS_SECRET_ACCESS_KEY: docex-local-secret
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for i in $$(seq 1 30); do
+          aws --endpoint-url http://object-storage:9000 s3api head-bucket --bucket docex-documents 2>/dev/null && exit 0
+          aws --endpoint-url http://object-storage:9000 s3api create-bucket --bucket docex-documents && exit 0
+          sleep 1
+        done
+        exit 1
+
+volumes:
+  postgres-data:
+  object-storage-data:
