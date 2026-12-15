@@ -61,6 +61,43 @@ The web app shows whether the API is ready. The Vite dev server forwards
 To stop the services, run `docker compose down`. Your data stays in Docker
 volumes. Add `-v` to delete it as well.
 
+## Test a pull request in GitHub Codespaces
+
+Reviewers can run any PR in the browser without installing anything locally and
+without a separate preview deployment. The setup is in
+[`.devcontainer/`](.devcontainer/).
+
+1. **Open a Codespace on the PR.** On the PR page choose **Code**, then
+   **Codespaces**, then **Create codespace on <branch>**. Or from a terminal:
+   `gh codespace create --repo dvbarnes/document-extraction --branch <pr-branch>`.
+   The first build installs Docker-in-Docker, Node.js 22, pnpm and uv, which
+   takes a few minutes.
+2. **Start the app.** In the Codespace terminal run `make dev`. It starts
+   PostgreSQL, Redis and object storage, installs dependencies, runs migrations,
+   then starts the API, worker and web app.
+3. **Open it.** Open the **Ports** tab and click the globe icon next to port
+   5173 (**Web app**). Port 8000 serves the API docs at `/docs`. Ports are
+   private to you by default. Leave them private. The web app proxies `/api` to
+   the API, so only 5173 is needed.
+4. **Test updates after review.** Stop `make dev` with Ctrl+C, then run
+   `git pull`, and run `make dev` again. Dependencies and migrations are
+   reapplied. If `.devcontainer/` itself changed, run **Codespaces: Rebuild
+   Container** from the command palette.
+5. **Finish.** Ctrl+C stops the app and `make down` stops the containers.
+   Stop the Codespace from the **Codespaces** page on GitHub or with
+   `gh codespace stop`. Delete it with `gh codespace delete` once the PR is
+   merged; stopped Codespaces still use storage and are deleted automatically
+   after a period of inactivity.
+
+**Configuration.** No secrets are needed. `make dev` copies
+`backend/.env.example`, whose values are local-only defaults for the containers
+it starts. There are no external service prerequisites. You need a GitHub
+account with Codespaces access to the repository.
+
+**Cost.** Codespaces use your GitHub plan's free monthly core-hours and storage.
+Beyond that, usage may be charged, depending on your account or organization's
+settings and spending limit. Stop or delete Codespaces you are not using.
+
 ## Health checks
 
 | Endpoint | Meaning |
