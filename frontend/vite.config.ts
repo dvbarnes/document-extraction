@@ -9,6 +9,8 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5173,
       strictPort: true,
+      // Lets reviewers open the forwarded port in GitHub Codespaces.
+      allowedHosts: ['.app.github.dev'],
       proxy: {
         '/api': env.VITE_API_PROXY_TARGET ?? 'http://localhost:8000',
       },
