@@ -17,9 +17,12 @@ from app.db import get_sessionmaker
 from app.jobs import service
 from app.jobs.processing import process_run
 from app.jobs.stages import get_handlers
+from app.storage import S3Storage
+from app.uploads.service import expire_stale_uploads
 
 TASK_PROCESS_RUN = "jobs.process_run"
 TASK_RECOVER_RUNS = "jobs.recover_runs"
+TASK_EXPIRE_UPLOADS = "uploads.expire_stale"
 HARD_LIMIT_MARGIN_SECONDS = 30
 
 
@@ -50,7 +53,8 @@ def make_celery(settings: Settings) -> Celery:
             "recover-runs": {
                 "task": TASK_RECOVER_RUNS,
                 "schedule": float(settings.job_recovery_interval_seconds),
-            }
+            },
+            "expire-uploads": {"task": TASK_EXPIRE_UPLOADS, "schedule": 300.0},
         },
     )
     return app
@@ -72,6 +76,12 @@ def recover_runs_task() -> dict[str, Any]:
     with get_sessionmaker()() as session:
         report, sent = service.run_recovery_sweep(session, get_settings(), send_run)
     return {"requeued": report.requeued, "failed": report.failed, "dispatched": sent}
+
+
+@celery_app.task(name=TASK_EXPIRE_UPLOADS)  # type: ignore[untyped-decorator]
+def expire_uploads_task() -> int:
+    with get_sessionmaker()() as session:
+        return expire_stale_uploads(session, S3Storage(get_settings()))
 
 
 def send_run(run_id: uuid.UUID, countdown: int = 0) -> None:

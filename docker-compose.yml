@@ -46,6 +46,19 @@ services:
     volumes:
       - object-storage-data:/data
 
+  # Malware scanner for uploads (clamd on port 3310). The first start downloads
+  # virus signatures and can take a minute or two.
+  clamav:
+    image: clamav/clamav:stable
+    ports:
+      - "3310:3310"
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 120s
+
   # Creates the private documents bucket, then exits.
   object-storage-setup:
     image: amazon/aws-cli:latest

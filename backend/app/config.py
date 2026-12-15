@@ -25,6 +25,11 @@ class Environment(StrEnum):
     PRODUCTION = "production"
 
 
+class ScannerBackend(StrEnum):
+    CLAMAV = "clamav"
+    DISABLED = "disabled"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -48,6 +53,16 @@ class Settings(BaseSettings):
     s3_access_key_id: SecretStr
     s3_secret_access_key: SecretStr
 
+    # Uploads. The maximum is enforced before presigning and again on the stored bytes.
+    upload_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024, le=1024**3)
+    upload_url_expiry_seconds: int = Field(default=900, ge=30, le=86400)
+    # Malware scanning. "clamav" talks to a clamd daemon; "disabled" skips scanning
+    # and is refused in production.
+    scanner_backend: ScannerBackend = ScannerBackend.CLAMAV
+    clamd_host: str = "localhost"
+    clamd_port: int = Field(default=3310, ge=1, le=65535)
+    clamd_timeout_seconds: int = Field(default=30, ge=1, le=600)
+
     # Browser origins allowed to call the API.
     cors_allowed_origins: list[str] = ["http://localhost:5173"]
 
@@ -67,6 +82,15 @@ class Settings(BaseSettings):
     # queued before the sweep sends it again.
     job_recovery_interval_seconds: int = Field(default=30, ge=5, le=3600)
     job_dispatch_grace_seconds: int = Field(default=120, ge=5, le=86400)
+
+    @model_validator(mode="after")
+    def _check_scanner(self) -> "Settings":
+        if (
+            self.environment == Environment.PRODUCTION
+            and self.scanner_backend == ScannerBackend.DISABLED
+        ):
+            raise ValueError("scanner_backend must not be 'disabled' in production")
+        return self
 
     @model_validator(mode="after")
     def _check_job_timings(self) -> "Settings":
