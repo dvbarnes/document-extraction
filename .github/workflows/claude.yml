@@ -5,21 +5,61 @@ on:
 
 jobs:
   claude:
+    # Only people who can label issues (triage access or higher) can trigger
+    # this. The issue body goes into Claude's prompt, so keep it that way.
     if: github.event.label.name == 'claude'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write
       pull-requests: write
       issues: write
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
+      # Toolchains so Claude can run `make check` before opening the PR.
+      # Docker is preinstalled on the runner for the PostgreSQL tests.
+      - uses: astral-sh/setup-uv@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
       - uses: anthropics/claude-code-action@v1
+        env:
+          # Lets Claude use the gh CLI to read the issue and open the PR.
+          GH_TOKEN: ${{ github.token }}
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
-            Implement the task described in this GitHub issue.
-            Include the Linear issue identifier (e.g., ENG-123) in your branch name and PR title so Linear links the pull request automatically.
+            Repository: ${{ github.repository }}
+            Issue #${{ github.event.issue.number }}: ${{ github.event.issue.title }}
+
+            <issue_body>
+            ${{ github.event.issue.body }}
+            </issue_body>
+
+            Implement the task described in this issue.
+
+            1. Find the Linear identifier (for example DVB-123). It is in a comment
+               from linear-code[bot] on the issue: run
+               `gh issue view ${{ github.event.issue.number }} --comments`.
+               If there is none, use `issue-${{ github.event.issue.number }}`.
+            2. Create a branch whose name starts with the identifier, for example
+               `DVB-123-short-description`.
+            3. Implement the change, following the repository's existing
+               conventions. Run `make check` and fix any failures.
+            4. Commit, then push the branch with `git push -u origin <branch>`.
+            5. Open a pull request with `gh pr create`. Start the title with the
+               identifier, for example `DVB-123: Short description`. In the
+               body, summarize the change and list the checks you ran and their
+               results. Do not claim checks passed if you did not run them.
+            6. Comment on issue #${{ github.event.issue.number }} with a link to
+               the pull request.
+          claude_args: |
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr create:*),Bash(gh pr view:*),Bash(make:*),Bash(uv:*),Bash(pnpm:*),Bash(docker compose:*),Bash(ls:*),Bash(cat:*)"
