@@ -7,6 +7,7 @@ results side by side with the source document.
 | --- | --- | --- |
 | Web app | React 19, TypeScript, Vite | [`frontend/`](frontend/) |
 | API | Python 3.13, FastAPI, SQLAlchemy 2, Alembic | [`backend/`](backend/) |
+| Background jobs | Celery workers, Redis broker | [`backend/app/jobs/`](backend/app/jobs/) |
 | Database | PostgreSQL 17 | [`docker-compose.yml`](docker-compose.yml) |
 | File storage | Private S3-compatible bucket (RustFS locally) | [`docker-compose.yml`](docker-compose.yml) |
 
@@ -24,17 +25,17 @@ From the repository root:
 make dev
 ```
 
-This starts PostgreSQL and object storage, installs dependencies, runs
-migrations, then runs the API and web app together. Open
+This starts PostgreSQL, Redis and object storage, installs dependencies, runs
+migrations, then runs the API, a background worker and the web app together. Open
 http://localhost:5173 for the app and http://localhost:8000/docs for the API.
 Press Ctrl+C to stop the API and web app. `make down` stops the containers.
 Run `make help` for the other commands.
 
-To run the steps by hand instead, use three terminals:
+To run the steps by hand instead, use four terminals:
 
 ```sh
-# 1. PostgreSQL and object storage
-docker compose up -d --wait postgres object-storage
+# 1. PostgreSQL, Redis and object storage
+docker compose up -d --wait postgres redis object-storage
 docker compose up object-storage-setup   # creates the private bucket, then exits
 
 # 2. API on http://localhost:8000
@@ -44,7 +45,11 @@ uv sync
 uv run alembic upgrade head
 uv run uvicorn --factory app.main:create_app --reload --port 8000
 
-# 3. Web app on http://localhost:5173
+# 3. Background worker (and recovery scheduler)
+cd backend
+uv run celery -A app.jobs.celery_app worker --beat --loglevel=INFO
+
+# 4. Web app on http://localhost:5173
 cd frontend
 pnpm install
 pnpm dev
@@ -84,6 +89,14 @@ API with a message that names the setting.
 | `DATABASE_URL` | yes | PostgreSQL URL. Must use the `postgresql+psycopg://` scheme. |
 | `DATABASE_POOL_SIZE` | no | Connections per API process, 1–100. Default 5. |
 | `DATABASE_CONNECT_TIMEOUT_SECONDS` | no | 1–60. Default 5. |
+| `REDIS_URL` | no | Celery broker. Default `redis://localhost:6379/0`. |
+| `JOB_MAX_ATTEMPTS` | no | Tries per stage, 1–10. Default 3. See [Background jobs](#background-jobs). |
+| `JOB_RETRY_BACKOFF_SECONDS` | no | Delay before the first retry; doubles each time. Default 10. |
+| `JOB_RETRY_BACKOFF_MAX_SECONDS` | no | Cap on the retry delay. Default 300. |
+| `JOB_TASK_TIME_LIMIT_SECONDS` | no | Soft time limit for one worker task. Hard kill is 30 s later. Default 900. |
+| `JOB_LEASE_SECONDS` | no | How long a silent worker owns a run before recovery. Must exceed the task limit + 30. Default 1200. |
+| `JOB_RECOVERY_INTERVAL_SECONDS` | no | How often the recovery sweep runs. Default 30. |
+| `JOB_DISPATCH_GRACE_SECONDS` | no | A sent-but-unstarted run is re-sent after this long. Default 120. |
 | `S3_ENDPOINT_URL` | no | S3-compatible endpoint. Leave unset for AWS S3. |
 | `S3_REGION` | no | Default `us-east-1`. |
 | `S3_BUCKET` | yes | The private bucket that holds PDFs. |
@@ -95,6 +108,131 @@ API with a message that names the setting.
 The web app needs no configuration for local development. See
 [`frontend/.env.example`](frontend/.env.example) for the optional settings.
 
+## Background jobs
+
+Extraction runs asynchronously. `POST /api/extraction-runs` inserts a `queued`
+run and returns `202` with a run reference immediately. A Celery worker then
+moves the run through the `parsing`, `extraction` and `validation` stages.
+
+**PostgreSQL is the source of truth.** Redis only carries "process run X"
+messages. The status endpoint reads PostgreSQL and never asks the queue, so the
+UI is correct even if Redis is down, flushed or holding duplicate messages.
+
+### API
+
+| Request | Result |
+| --- | --- |
+| `POST /api/extraction-runs` with `{workspace_id, document_version_id, schema_version_id}` and an optional `Idempotency-Key` header | `202 {id, status, status_url}`. Repeating the same key and body returns `200` with the original run. The same key with a different body returns `409`. Unknown document or schema version returns `404`. |
+| `GET /api/extraction-runs/{id}?workspace_id=...` | Status, `current_stage`, `progress` (`completed_stages`, `total_stages`, `percent`), every stage with its attempts, and `error` (`code`, `message`) when failed. `404` for another workspace's run. |
+
+`workspace_id` is explicit until authentication (DVB-39) can supply it.
+
+### Run states
+
+```
+queued ──claim──▶ processing ──all stages done──▶ ready_for_review
+  ▲                  │  │
+  └─retry / recover──┘  └──permanent failure or attempts used up──▶ failed
+```
+
+`canceled` is allowed from `queued` and `processing` by the state table but
+nothing sets it yet. `ready_for_review`, `failed` and `canceled` are final.
+The table is `RUN_TRANSITIONS` in [`app/jobs/states.py`](backend/app/jobs/states.py);
+every change is a conditional `UPDATE ... WHERE status = <expected>`.
+The database CHECK constraint also rejects unknown values.
+The earlier `running` and `succeeded` values were renamed `processing` and
+`ready_for_review` by the migration.
+
+A run in `failed` is final. Its `error.code` and `error.message` say what to do
+(for example `pdf_unreadable`, or `worker_lost` after repeated crashes). Start a
+new run to try again. Messages are written by the stage that failed and never
+contain raw exception text.
+
+### Guarantees
+
+- **Idempotent retries and duplicate delivery.** A worker must win an atomic
+  claim (`queued` to `processing`). Any other delivery of the same run is a
+  no-op. Field results are inserted with `ON CONFLICT DO NOTHING`, and review
+  revisions are never written by the job system.
+- **Atomic stage completion.** A stage's output, its field results, and (for the
+  last stage) the move to `ready_for_review` commit in one transaction.
+- **Fencing.** Each claim gets a `claim_generation`, and each stage start bumps
+  `attempts`. A worker that lost its claim (crash recovery, lease expiry) cannot
+  complete or fail anything.
+- **Bounded retries.** A transient failure puts the stage back to `pending` and
+  the run to `queued` with `next_attempt_at` = now + backoff
+  (`JOB_RETRY_BACKOFF_SECONDS` doubling, capped at `JOB_RETRY_BACKOFF_MAX_SECONDS`).
+  After `JOB_MAX_ATTEMPTS` tries the run fails. Retries are driven by the
+  database, not Celery's `autoretry_for`. Crash recoveries count as attempts.
+- **Timeouts.** A task has a soft limit of `JOB_TASK_TIME_LIMIT_SECONDS`
+  (raised in the handler and treated as a transient `stage_timeout`) and a hard
+  kill 30 s later.
+
+### Recovery
+
+The dispatch recovery mechanism is a periodic **sweep** (`jobs.recover_runs`,
+every `JOB_RECOVERY_INTERVAL_SECONDS`, scheduled by Celery beat). It needs no
+extra tables. It does two things:
+
+1. **Interrupted workers.** A `processing` run whose lease
+   (`lease_expires_at`, renewed at every stage start and completion) has expired
+   is put back to `queued`, or failed with `worker_lost` once its stage has used
+   all attempts.
+2. **Lost messages.** A `queued` run that has never been sent
+   (`dispatched_at IS NULL`: the API crashed between commit and publish, or Redis
+   was down), or was sent more than `JOB_DISPATCH_GRACE_SECONDS` ago and never
+   picked up (message lost), is sent again. Runs waiting out a retry backoff are
+   skipped until due.
+
+The API publishes right after its commit as an optimization. If Redis is down,
+the request still returns `202`, and the sweep sends the run once Redis is back.
+Workers use late acknowledgement, so a killed worker's message is redelivered
+too. All of these paths are safe because of the claim.
+
+Set `JOB_DISPATCH_GRACE_SECONDS` above the longest time a healthy queue leaves a
+message waiting; too low only causes harmless duplicate messages.
+
+### Running the worker
+
+The API and workers are separate processes built from the same `backend/`
+code and configured with the same environment (`DATABASE_URL`, `REDIS_URL`, S3
+settings, `JOB_*`). Deploy and scale them independently. The API never runs
+tasks, and workers do not serve HTTP.
+
+```sh
+cd backend
+# Workers: run as many as needed.
+uv run celery -A app.jobs.celery_app worker --loglevel=INFO --concurrency=4
+# Scheduler for the recovery sweep: run exactly one.
+uv run celery -A app.jobs.celery_app beat --loglevel=INFO
+# Local development: one process doing both.
+uv run celery -A app.jobs.celery_app worker --beat --loglevel=INFO
+```
+
+Run migrations before starting new API or worker versions. The queue name is
+`extraction`. If the beat process stops, normal processing continues but crash
+and lost-message recovery pauses until it returns.
+
+### Stage interface
+
+[`app/jobs/stages.py`](backend/app/jobs/stages.py) is the contract for parsing,
+extraction and validation. Each registers a handler:
+
+```python
+@register_stage("parsing")
+def parse(context: StageContext) -> StageOutput: ...
+```
+
+`StageContext` carries the run, workspace, document version and schema version
+ids, the attempt number, and `previous_outputs` from earlier stages. Return
+`StageOutput(data=..., field_results=[...])`. Raise `TransientStageError` (will
+retry) or `PermanentStageError` (will not), each with a short safe `code` and
+`message`. Other exceptions are treated as transient with a generic message. A
+handler can run more than once for a run, so write artifacts under keys derived
+from the run id. Until handlers are registered, a run fails with the actionable
+code `stage_not_implemented`. Handlers must be imported by the worker process
+(for example from `app/jobs/celery_app.py`) when they are added.
+
 ## Checks
 
 These are the same checks that CI runs ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
@@ -104,7 +242,7 @@ needed. `make check-backend` and `make check-frontend` run one side only.
 Or run them step by step:
 
 ```sh
-# Backend. Database tests need PostgreSQL running and TEST_DATABASE_URL set.
+# Backend. Database tests need PostgreSQL running (Redis is not needed) and TEST_DATABASE_URL set.
 # Docker Compose creates the docex_test database the first time it starts.
 cd backend
 uv run ruff check . && uv run ruff format --check .
@@ -134,7 +272,8 @@ Every table except `users` belongs to a workspace.
 | `document_versions` | One uploaded file: its object storage key, size, SHA-256 and content type. |
 | `extraction_schemas` | A named set of fields to extract. |
 | `extraction_schema_versions` | An immutable snapshot of a schema's field definitions, as JSON. |
-| `extraction_runs` | One extraction of a document version with a schema version. Status is `queued`, `running`, `succeeded`, `failed` or `canceled`. |
+| `extraction_runs` | One extraction of a document version with a schema version. Status is `queued`, `processing`, `ready_for_review`, `failed` or `canceled`, plus job bookkeeping (lease, retry time, safe error code and message). |
+| `run_stages` | Progress of one run: `parsing`, `extraction` and `validation`, each `pending`, `processing`, `completed` or `failed`, with attempt count and small JSON output for the next stage. |
 | `field_results` | The extracted value, confidence and source evidence for one field in one run. |
 | `review_revisions` | Append-only snapshots of a reviewer's corrected values. Status is `draft` or `approved`. |
 | `audit_events` | Append-only record of who did what to which record. |

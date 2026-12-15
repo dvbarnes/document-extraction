@@ -19,6 +19,19 @@ services:
       timeout: 5s
       retries: 30
 
+  # Celery message broker. Holds only "process run X" messages: PostgreSQL has
+  # the real job state, so no persistence is configured.
+  redis:
+    image: redis:7
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   # S3-compatible object storage for PDFs (RustFS). Buckets are private by
   # default: there is no anonymous access policy.
   object-storage:

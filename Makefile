@@ -1,11 +1,12 @@
 # Common tasks. Run `make help` for the list.
 
-.PHONY: help dev setup services api web down db-shell check check-backend check-frontend
+.PHONY: help dev setup services api worker web down db-shell check check-backend check-frontend
 
 help:
-	@echo "make dev             start everything: database, storage, API and web app (Ctrl+C stops)"
+	@echo "make dev             start everything: database, storage, API, worker and web app (Ctrl+C stops)"
 	@echo "make setup           install dependencies, start services, run migrations"
 	@echo "make api             run only the API on http://localhost:8000"
+	@echo "make worker          run only the background worker (with the recovery scheduler)"
 	@echo "make web             run only the web app on http://localhost:5173"
 	@echo "make down            stop the database and storage containers (data is kept)"
 	@echo "make db-shell        open psql on the development database"
@@ -22,8 +23,9 @@ dev: setup
 	@echo "  API docs:  http://localhost:8000/docs"
 	@echo "  Press Ctrl+C to stop."
 	@echo ""
-	@trap 'kill $$api $$web 2>/dev/null; wait' INT TERM EXIT; \
+	@trap 'kill $$api $$worker $$web 2>/dev/null; wait' INT TERM EXIT; \
 	(cd backend && exec uv run uvicorn --factory app.main:create_app --reload --port 8000) & api=$$!; \
+	(cd backend && exec uv run celery -A app.jobs.celery_app worker --beat --loglevel=INFO) & worker=$$!; \
 	(cd frontend && exec pnpm dev) & web=$$!; \
 	wait
 
@@ -34,11 +36,15 @@ setup: services
 	cd backend && uv run alembic upgrade head
 
 services:
-	docker compose up -d --wait postgres object-storage
+	docker compose up -d --wait postgres redis object-storage
 	@docker compose up --exit-code-from object-storage-setup object-storage-setup > /dev/null
 
 api: setup
 	cd backend && uv run uvicorn --factory app.main:create_app --reload --port 8000
+
+# One process for local development. In production run `worker` and `beat` separately.
+worker: setup
+	cd backend && uv run celery -A app.jobs.celery_app worker --beat --loglevel=INFO
 
 web:
 	cd frontend && pnpm install && pnpm dev
