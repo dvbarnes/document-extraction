@@ -304,6 +304,50 @@ check is already enforced. Files are read fully into memory for validation and
 scanning, bounded by `UPLOAD_MAX_BYTES`. Audit events record initiation,
 release, rejection, expiry and download.
 
+## Extraction schemas
+
+A schema lists the fields to extract from a document. Schemas belong to a
+project. In the web app open a project and choose **Schemas**
+(`/projects/:projectId/schemas`).
+
+Endpoints under `/api/projects/{project_id}/schemas`. The user comes from
+`get_current_user_id`. Every role can read. Only `owner` and `admin` can write.
+Anything the caller may not access, including a write by a `reviewer` or
+`viewer`, is `404 not_found`.
+
+| Request | Result |
+| --- | --- |
+| `POST /` with `{name, fields}` | `201` schema with version 1. `409 schema_name_taken`. |
+| `GET /?limit&cursor` | `{items: [{id, name, latest_version_number, field_count, updated_at}], next_cursor}` |
+| `GET /{schema_id}` | The schema with its latest version's fields |
+| `PUT /{schema_id}` with `{base_version_number, name?, fields}` | Saves a new version. `409 version_conflict` if `base_version_number` is not the latest. Saving unchanged fields creates no version. |
+| `GET /{schema_id}/versions?limit&cursor` | Versions, newest first |
+| `GET /{schema_id}/versions/{n}` | One immutable version. Its `id` is the `schema_version_id` for runs. |
+
+**Contract decisions**
+
+- A version's `definition` (JSONB) is `{"format_version": 1, "fields": [...]}`.
+  Each field has `key`, `display_name`, `instructions`, `type`, `required` and
+  `allowed_values`. Field order is kept.
+- `key` matches `^[a-z][a-z0-9_]{0,63}$` and is unique within a version. A key
+  identifies a field for good: a rename is a remove plus an add.
+- **Initial scalar types** (to be agreed with whoever owns the extraction
+  validator): `string`, `integer`, `decimal`, `boolean`, `date`. Repeating
+  tables and line items are out of scope.
+- `allowed_values` is only valid for `string`, `integer` and `decimal`. Values
+  must be unique, non-empty and parse as the field's type. Limits: 100 fields
+  per schema, 100 allowed values per field.
+- A `422` has `detail: {code: "validation_failed", message, errors: [{path, code, message}]}`
+  with paths such as `fields[2].allowed_values[1]`. Codes: `required`,
+  `invalid_key`, `duplicate_key`, `invalid_type`, `too_long`,
+  `allowed_values_not_supported`, `invalid_allowed_value`,
+  `too_many_allowed_values`, `too_many_fields`. Validation runs before any write,
+  so a failed request writes nothing.
+- An edit appends version N+1 and an audit event (`schema.created`,
+  `schema.version_created`, `schema.renamed`) in one transaction, holding a row
+  lock so two edits cannot take the same number. Versions are never changed or
+  deleted, so a run pinned to a version always sees the same definition.
+
 ## Background jobs
 
 Extraction runs asynchronously. `POST /api/extraction-runs` inserts a `queued`

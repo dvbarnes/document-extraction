@@ -240,6 +240,7 @@ class ExtractionSchemaVersion(Base):
         UniqueConstraint("workspace_id", "id"),
         UniqueConstraint("schema_id", "version_number"),
         CheckConstraint("version_number >= 1", name="version_number_positive"),
+        CheckConstraint("jsonb_typeof(definition) = 'object'", name="def_is_object"),
     )
 
 
