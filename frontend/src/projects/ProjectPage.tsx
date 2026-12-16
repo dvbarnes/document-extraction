@@ -1,6 +1,7 @@
 import { Alert, Button, Container, Link as MuiLink, Skeleton, Stack, Typography } from '@mui/material'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
+import DocumentTable from '../documents/DocumentTable'
 import { ApiError } from './api'
 import DeleteProjectDialog from './DeleteProjectDialog'
 import { useProject } from './queries'
@@ -12,7 +13,7 @@ export default function ProjectPage() {
   const [deleteOpen, setDeleteOpen] = useState(false)
 
   return (
-    <Container maxWidth="md" sx={{ py: 4 }}>
+    <Container maxWidth="lg" sx={{ py: 4 }}>
       {project.isPending && (
         <div role="status" aria-label="Loading project">
           <Skeleton variant="text" height={56} width="50%" />
@@ -65,6 +66,7 @@ export default function ProjectPage() {
               {project.data.description}
             </Typography>
           )}
+          <DocumentTable project={project.data} />
           <DeleteProjectDialog
             project={project.data}
             open={deleteOpen}

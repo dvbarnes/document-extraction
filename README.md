@@ -217,6 +217,35 @@ never see a permanent URL: they get a short-lived presigned URL.
 
 Extraction runs can only be created for `ready` versions (`404` otherwise).
 
+### Project documents
+
+The web app uses project-scoped endpoints. The signed-in user comes from the
+server (`get_current_user_id`), never from the request, and the workspace is the
+project in the path. A non-member, an unknown project, another workspace's
+document, or a role that is too low all get `404 not_found`. Errors use
+`{"detail": {"code", "message"}}`. The `/api/document-versions` endpoints above
+are unchanged.
+
+| Endpoint | Roles | Result |
+| --- | --- | --- |
+| `GET /api/projects/{project_id}/documents` | owner, admin, reviewer, viewer | `{"items": [...], "next_cursor": string \| null}`, one item per document with its latest version. |
+| `POST /api/projects/{project_id}/documents` with `{filename, size_bytes, content_type}` | owner, admin, reviewer | `201` like the initiate call above. `complete_url` is the route below. Errors: 400, 413, 415, 503 (and 404). |
+| `POST /api/projects/{project_id}/documents/{document_id}/versions/{version_id}/complete` | owner, admin, reviewer | `200` with the document item once `ready`. `409 file_missing` and `503` leave it pending (call again). `410 upload_expired`. `422` with the rejection code and safe message. |
+| `DELETE /api/projects/{project_id}/documents/{document_id}` | owner, admin | `204`. Hard delete of the document and its versions, then its stored files (failures are logged). `409 document_in_use` if any version has an extraction run. Writes a `document.deleted` audit event. |
+
+Uploading ends at `ready`; it does not start a run.
+
+**List query parameters** (all optional): `q` (case-insensitive substring of
+the title or the latest file name, 1-200 characters), `status` (comma-separated
+latest-version statuses; unknown value is `422 invalid_status`), `uploaded_from`
+and `uploaded_to` (inclusive ISO dates, UTC; an inverted range is
+`422 invalid_date_range`), `sort` (`uploaded_at` default, `title`, `size`),
+`order` (`asc` or `desc`; defaults to `desc`, and `asc` for `title`), `limit`
+(1-100, default 25) and `cursor`. Cursors are opaque and tied to the sort,
+order and filters they came from: a malformed cursor or one reused with a
+different query is `422 invalid_cursor`. `id` is the final tie-breaker, so
+paging has no duplicates or gaps. There is no total count.
+
 **Checks** (in order): size against `UPLOAD_MAX_BYTES` and the declared size;
 the file starts with `%PDF-` and parses (the filename and declared type are
 never trusted); not encrypted; then the malware scan. The SHA-256 is computed

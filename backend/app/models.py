@@ -148,6 +148,14 @@ class Document(Base):
     __table_args__ = (UniqueConstraint("workspace_id", "id"),)
 
 
+Index(
+    "ix_documents_workspace_listing",
+    Document.workspace_id,
+    Document.created_at.desc(),
+    Document.id.desc(),
+)
+
+
 # Upload lifecycle of a document version. Only ``ready`` versions may be processed.
 #   pending_upload -> ready      all checks passed
 #   pending_upload -> rejected   invalid, oversized, encrypted or infected file
