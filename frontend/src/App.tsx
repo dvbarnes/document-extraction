@@ -1,12 +1,23 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { fetchReadiness, type Readiness } from './api'
+import DocumentQueue from './DocumentQueue'
 
 type ApiState =
   | { kind: 'checking' }
   | { kind: 'reachable'; readiness: Readiness }
   | { kind: 'unreachable' }
 
+// Until authentication exists (DVB-39) the workspace and user come from the URL:
+// /?workspace=<uuid>&user=<uuid>
+function actorFromLocation() {
+  const params = new URLSearchParams(window.location.search)
+  const workspaceId = params.get('workspace')
+  const userId = params.get('user')
+  return workspaceId && userId ? { workspaceId, userId } : null
+}
+
 function App() {
+  const actor = useMemo(() => actorFromLocation(), [])
   const [api, setApi] = useState<ApiState>({ kind: 'checking' })
 
   useEffect(() => {
@@ -33,6 +44,11 @@ function App() {
             </li>
           ))}
         </ul>
+      )}
+      {actor ? (
+        <DocumentQueue actor={actor} />
+      ) : (
+        <p>Add ?workspace=&lt;id&gt;&amp;user=&lt;id&gt; to the address to see the document queue.</p>
       )}
     </main>
   )

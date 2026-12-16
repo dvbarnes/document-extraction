@@ -10,28 +10,32 @@ recovery or a retry bumps the generation, so a slow or zombie worker can never
 complete, fail or overwrite anything after losing its claim.
 """
 
+import base64
 import logging
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, insert, or_, select, update
+from sqlalchemy import ColumnElement, func, insert, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.config import Settings
 from app.jobs.stages import StageError, StageOutput
 from app.jobs.states import STAGE_NAMES, RunStatus, StageStatus, check_transition
 from app.models import (
+    AuditEvent,
+    Document,
     DocumentVersion,
     ExtractionRun,
     ExtractionSchemaVersion,
     FieldResult,
     RunStage,
 )
+from app.uploads.service import require_role
 
 logger = logging.getLogger(__name__)
 
@@ -592,3 +596,219 @@ def run_recovery_sweep(
     """Recover interrupted runs, then (re)send every queued run that is due."""
     report = recover_interrupted_runs(session, settings)
     return report, dispatch_runs(session, settings, send)
+
+
+# --- Queue listing and retry ----------------------------------------------------
+
+LIST_ROLES = frozenset({"owner", "admin", "reviewer", "viewer"})
+RETRY_ROLES = frozenset({"owner", "admin", "reviewer"})
+MAX_PAGE_SIZE = 100
+
+
+class InvalidCursorError(Exception):
+    pass
+
+
+class RunNotFoundError(Exception):
+    pass
+
+
+class NotRetryableError(Exception):
+    """Only a failed run whose document version is still ready can be retried."""
+
+
+@dataclass(frozen=True)
+class QueueItem:
+    run: ExtractionRun
+    document_id: uuid.UUID
+    document_title: str
+    version_number: int
+    filename: str
+    completed_stages: int
+    total_stages: int
+    retried_by_run_id: uuid.UUID | None
+
+
+@dataclass(frozen=True)
+class QueuePage:
+    items: list[QueueItem]
+    next_cursor: str | None
+
+
+@dataclass(frozen=True)
+class RetryResult:
+    run: ExtractionRun
+    created: bool
+
+
+def encode_cursor(created_at: datetime, run_id: uuid.UUID) -> str:
+    raw = f"{created_at.isoformat()}|{run_id}".encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        stamp, _, run_id = raw.partition("|")
+        created_at = datetime.fromisoformat(stamp)
+        if created_at.tzinfo is None:
+            raise ValueError("naive timestamp")
+        return created_at, uuid.UUID(run_id)
+    except ValueError as error:  # includes UnicodeDecodeError and binascii.Error
+        raise InvalidCursorError from error
+
+
+def list_runs(
+    session: Session,
+    *,
+    workspace_id: uuid.UUID,
+    user_id: uuid.UUID,
+    statuses: Sequence[RunStatus] = (),
+    limit: int = 25,
+    cursor: str | None = None,
+) -> QueuePage:
+    """One page of runs, newest first, for a workspace the user belongs to.
+
+    Pages are keyset-paginated on ``(created_at, id)``. That pair is unique and
+    never changes, so a run that changes status between requests cannot move,
+    repeat or vanish, and new runs only appear ahead of the first page.
+    """
+    limit = max(1, min(limit, MAX_PAGE_SIZE))
+    after = decode_cursor(cursor) if cursor else None
+    try:
+        require_role(session, workspace_id, user_id, LIST_ROLES)
+        retry = aliased(ExtractionRun)
+        stages = (
+            select(
+                RunStage.run_id,
+                func.count().label("total"),
+                func.count().filter(RunStage.status == StageStatus.COMPLETED).label("done"),
+            )
+            .group_by(RunStage.run_id)
+            .subquery()
+        )
+        query = (
+            select(
+                ExtractionRun,
+                Document.id,
+                Document.title,
+                DocumentVersion.version_number,
+                DocumentVersion.original_filename,
+                func.coalesce(stages.c.done, 0),
+                func.coalesce(stages.c.total, 0),
+                retry.id,
+            )
+            .join(
+                DocumentVersion,
+                (DocumentVersion.id == ExtractionRun.document_version_id)
+                & (DocumentVersion.workspace_id == ExtractionRun.workspace_id),
+            )
+            .join(
+                Document,
+                (Document.id == DocumentVersion.document_id)
+                & (Document.workspace_id == DocumentVersion.workspace_id),
+            )
+            .outerjoin(stages, stages.c.run_id == ExtractionRun.id)
+            .outerjoin(
+                retry,
+                (retry.retry_of_run_id == ExtractionRun.id)
+                & (retry.workspace_id == ExtractionRun.workspace_id),
+            )
+            .where(ExtractionRun.workspace_id == workspace_id)
+            .order_by(ExtractionRun.created_at.desc(), ExtractionRun.id.desc())
+            .limit(limit + 1)
+        )
+        if statuses:
+            query = query.where(ExtractionRun.status.in_([s.value for s in statuses]))
+        if after is not None:
+            query = query.where(tuple_(ExtractionRun.created_at, ExtractionRun.id) < after)
+        rows = session.execute(query).all()
+    finally:
+        session.rollback()  # end the read-only transaction
+    page = rows[:limit]
+    items = [QueueItem(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]) for r in page]
+    next_cursor = None
+    if len(rows) > limit:
+        last = items[-1].run
+        next_cursor = encode_cursor(last.created_at, last.id)
+    return QueuePage(items, next_cursor)
+
+
+def retry_run(
+    session: Session,
+    *,
+    workspace_id: uuid.UUID,
+    user_id: uuid.UUID,
+    run_id: uuid.UUID,
+) -> RetryResult:
+    """Start a new run that retries a failed one.
+
+    The failed run is never modified, so its error, stages and any review
+    revisions stay as they were (provenance is kept and approved revisions
+    cannot be overwritten). The new run points back at it through
+    ``retry_of_run_id``, which is unique: a second or concurrent request returns
+    the run the first one created instead of starting more work.
+    """
+    with session.begin():
+        require_role(session, workspace_id, user_id, RETRY_ROLES)
+        # Locking the failed run serializes concurrent retries of it.
+        failed = session.scalars(
+            select(ExtractionRun)
+            .where(ExtractionRun.id == run_id, ExtractionRun.workspace_id == workspace_id)
+            .with_for_update()
+        ).first()
+        if failed is None:
+            raise RunNotFoundError
+        existing = session.scalars(
+            select(ExtractionRun).where(
+                ExtractionRun.retry_of_run_id == failed.id,
+                ExtractionRun.workspace_id == workspace_id,
+            )
+        ).first()
+        if existing is not None:
+            return RetryResult(existing, created=False)
+        if failed.status != RunStatus.FAILED:
+            raise NotRetryableError
+        version_ready = session.scalar(
+            select(DocumentVersion.id).where(
+                DocumentVersion.id == failed.document_version_id,
+                DocumentVersion.workspace_id == workspace_id,
+                DocumentVersion.status == "ready",
+            )
+        )
+        if version_ready is None:
+            raise NotRetryableError
+        new_id = session.execute(
+            insert(ExtractionRun)
+            .values(
+                workspace_id=workspace_id,
+                document_version_id=failed.document_version_id,
+                schema_version_id=failed.schema_version_id,
+                retry_of_run_id=failed.id,
+                requested_by_id=user_id,
+            )
+            .returning(ExtractionRun.id)
+        ).scalar_one()
+        session.execute(
+            insert(RunStage),
+            [
+                {"workspace_id": workspace_id, "run_id": new_id, "name": name, "position": i}
+                for i, name in enumerate(STAGE_NAMES, start=1)
+            ],
+        )
+        session.add(
+            AuditEvent(
+                workspace_id=workspace_id,
+                actor_user_id=user_id,
+                action="run.retry",
+                target_type="extraction_run",
+                target_id=new_id,
+                details={"retry_of_run_id": str(failed.id)},
+            )
+        )
+        run = session.scalars(
+            select(ExtractionRun)
+            .where(ExtractionRun.id == new_id)
+            .execution_options(populate_existing=True)
+        ).one()
+    return RetryResult(run, created=True)

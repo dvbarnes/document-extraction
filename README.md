@@ -218,6 +218,31 @@ check is already enforced. Files are read fully into memory for validation and
 scanning, bounded by `UPLOAD_MAX_BYTES`. Audit events record initiation,
 release, rejection, expiry and download.
 
+## Document queue
+
+The web app lists every run in a workspace with its stage, failure and review
+readiness. Until authentication (DVB-39) supplies them, open
+`http://localhost:5173/?workspace=<workspace-id>&user=<user-id>`.
+
+| Request | Behavior |
+| --- | --- |
+| `GET /api/document-queue?workspace_id=&user_id=&status=&limit=&cursor=` | Newest first. `status` may repeat (`queued`, `processing`, `ready_for_review`, `failed`, `canceled`). `limit` is 1-100 (default 25). Returns `{items, next_cursor}`; pass `next_cursor` back as `cursor` until it is `null`. Each item has the document, `status`, `current_stage`, `progress`, `error`, `review_ready`, `can_retry`, `retry_of_run_id` and `retried_by_run_id`. Any workspace member may list; a non-member gets `403`; a malformed cursor gets `422`. |
+| `POST /api/extraction-runs/{id}/retry` with `{workspace_id, user_id}` | Owner, admin or reviewer only (`403` otherwise; `404` for a run outside the workspace). Creates a new run for the same document and schema version and returns `202 {id, status, status_url}`. Repeating the request, or racing two, returns `200` with the run the first one created. A run that is not `failed`, or whose document version is no longer `ready`, returns `409`. |
+
+Contract decisions:
+
+- **Stable paging.** Pages use keyset pagination on `(created_at, id)`, which never
+  changes. A run changing status, or new runs arriving, cannot repeat or skip a record.
+- **Retry is a new run.** The failed run is never modified, so its error, stages and
+  any review revisions (including approved ones) stay intact. The new run records
+  `retry_of_run_id` (unique), which is also what makes duplicate retries safe. Each
+  failed run can be retried once; retry the new run if it fails too. Retries are
+  written to `audit_events` as `run.retry`.
+- **Bounded refresh.** The page refreshes every 3 seconds only while a listed run is
+  `queued` or `processing`. It stops when none is, when the tab is unmounted, after 3
+  consecutive failures, or after 100 refreshes, and then offers a manual Refresh.
+  Progress is read from persisted stage rows, never from the queue.
+
 ## Background jobs
 
 Extraction runs asynchronously. `POST /api/extraction-runs` inserts a `queued`

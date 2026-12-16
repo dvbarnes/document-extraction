@@ -18,7 +18,7 @@ body {
 }
 
 main {
-  max-width: 40rem;
+  max-width: 56rem;
   margin: 4rem auto;
   padding: 0 1.5rem;
 }
@@ -42,4 +42,76 @@ main {
 
 .status-checking {
   background: rgb(120 113 108 / 15%);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.queue-toolbar {
+  margin-bottom: 0.5rem;
+}
+
+.queue-header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.queue-header h2 {
+  margin-right: auto;
+}
+
+.queue-list {
+  list-style: none;
+  padding: 0;
+}
+
+.queue-row {
+  display: grid;
+  gap: 0.375rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid rgb(128 128 128 / 30%);
+}
+
+.queue-meta {
+  opacity: 0.7;
+  font-size: 0.875rem;
+}
+
+.queue-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.queue-failure,
+.queue-error {
+  margin: 0;
+  color: #b91c1c;
+}
+
+.status-run-queued,
+.status-run-processing {
+  background: rgb(37 99 235 / 15%);
+  color: #1d4ed8;
+}
+
+.status-run-ready_for_review {
+  background: rgb(22 163 74 / 15%);
+  color: #15803d;
+}
+
+.status-run-failed {
+  background: rgb(220 38 38 / 15%);
+  color: #b91c1c;
+}
+
+.status-run-canceled {
+  background: rgb(128 128 128 / 20%);
 }

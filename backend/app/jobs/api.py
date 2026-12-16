@@ -19,6 +19,7 @@ from app.jobs import service
 from app.jobs.service import Sender
 from app.jobs.states import RunStatus, StageStatus
 from app.models import ExtractionRun, RunStage
+from app.uploads.service import ForbiddenError
 
 router = APIRouter(prefix="/extraction-runs", tags=["extraction runs"])
 
@@ -178,3 +179,149 @@ def get_run(
         started_at=run.started_at,
         completed_at=run.completed_at,
     )
+
+
+# --- Queue listing and retry ----------------------------------------------------
+
+queue_router = APIRouter(prefix="/document-queue", tags=["document queue"])
+
+FORBIDDEN = {"code": "forbidden", "message": "You cannot do that in this workspace."}
+
+
+class QueueRun(BaseModel):
+    run_id: uuid.UUID
+    document_id: uuid.UUID
+    document_title: str
+    version_number: int
+    filename: str
+    status: RunStatus
+    current_stage: str | None
+    progress: Progress
+    error: RunError | None
+    # True when a reviewer can open the extraction results.
+    review_ready: bool
+    can_retry: bool
+    retry_of_run_id: uuid.UUID | None
+    retried_by_run_id: uuid.UUID | None
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None
+
+
+class QueuePageView(BaseModel):
+    items: list[QueueRun]
+    next_cursor: str | None
+
+
+def _queue_run(item: service.QueueItem) -> QueueRun:
+    run = item.run
+    total = item.total_stages
+    return QueueRun(
+        run_id=run.id,
+        document_id=item.document_id,
+        document_title=item.document_title,
+        version_number=item.version_number,
+        filename=item.filename,
+        status=RunStatus(run.status),
+        current_stage=run.current_stage,
+        progress=Progress(
+            completed_stages=item.completed_stages,
+            total_stages=total,
+            percent=(100 * item.completed_stages // total) if total else 0,
+        ),
+        error=(
+            RunError(code=run.error_code, message=run.error_message or "")
+            if run.error_code is not None
+            else None
+        ),
+        review_ready=run.status == RunStatus.READY_FOR_REVIEW,
+        can_retry=run.status == RunStatus.FAILED and item.retried_by_run_id is None,
+        retry_of_run_id=run.retry_of_run_id,
+        retried_by_run_id=item.retried_by_run_id,
+        created_at=run.created_at,
+        updated_at=run.updated_at,
+        completed_at=run.completed_at,
+    )
+
+
+@queue_router.get("", responses={403: {"description": "Not a member of the workspace"}})
+def list_queue(
+    workspace_id: Annotated[uuid.UUID, Query()],
+    user_id: Annotated[uuid.UUID, Query()],
+    session: Annotated[Session, Depends(get_session)],
+    status_filter: Annotated[list[RunStatus] | None, Query(alias="status")] = None,
+    limit: Annotated[int, Query(ge=1, le=service.MAX_PAGE_SIZE)] = 25,
+    cursor: Annotated[str | None, Query(max_length=200)] = None,
+) -> QueuePageView:
+    """Runs of one workspace, newest first, with a cursor for the next page.
+
+    ``status`` may be repeated to filter. Progress comes from persisted stage
+    rows, so it is accurate whether or not the queue or a worker is up.
+    """
+    try:
+        page = service.list_runs(
+            session,
+            workspace_id=workspace_id,
+            user_id=user_id,
+            statuses=status_filter or (),
+            limit=limit,
+            cursor=cursor,
+        )
+    except ForbiddenError:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, FORBIDDEN) from None
+    except service.InvalidCursorError:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            {"code": "invalid_cursor", "message": "The page cursor is not valid."},
+        ) from None
+    return QueuePageView(items=[_queue_run(i) for i in page.items], next_cursor=page.next_cursor)
+
+
+class RetryRequest(BaseModel):
+    workspace_id: uuid.UUID
+    user_id: uuid.UUID
+
+
+@router.post(
+    "/{run_id}/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={
+        status.HTTP_200_OK: {"model": RunReference, "description": "Already retried"},
+        status.HTTP_403_FORBIDDEN: {"description": "Role cannot retry runs"},
+        status.HTTP_404_NOT_FOUND: {"description": "Unknown run in this workspace"},
+        status.HTTP_409_CONFLICT: {"description": "The run is not a failed, retryable run"},
+    },
+)
+def retry_run(
+    run_id: uuid.UUID,
+    body: RetryRequest,
+    response: Response,
+    session: Annotated[Session, Depends(get_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    send: Annotated[Sender, Depends(get_sender)],
+) -> RunReference:
+    """Retry a failed run as a new run. Repeating the request is safe.
+
+    The failed run is left untouched. A repeat (double click, two tabs) returns
+    the run created by the first request with 200 instead of starting another.
+    """
+    try:
+        result = service.retry_run(
+            session, workspace_id=body.workspace_id, user_id=body.user_id, run_id=run_id
+        )
+    except ForbiddenError:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, FORBIDDEN) from None
+    except service.RunNotFoundError:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, {"code": "not_found", "message": "Run not found."}
+        ) from None
+    except service.NotRetryableError:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {"code": "not_retryable", "message": "Only failed runs can be retried."},
+        ) from None
+    if not result.created:
+        response.status_code = status.HTTP_200_OK
+    else:
+        service.dispatch_runs(session, settings, send, run_ids=[result.run.id])
+    return _reference(result.run)

@@ -264,12 +264,19 @@ class ExtractionRun(Base):
     # When a task was last sent to the queue. Null means "needs sending".
     dispatched_at: Mapped[datetime | None]
     requested_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    # The failed run this one retries. Unique, so a failed run is retried at most
+    # once and duplicate retry requests cannot start duplicate work.
+    retry_of_run_id: Mapped[uuid.UUID | None] = mapped_column(unique=True)
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _updated_at()
     started_at: Mapped[datetime | None]
     completed_at: Mapped[datetime | None]
 
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["workspace_id", "retry_of_run_id"],
+            ["extraction_runs.workspace_id", "extraction_runs.id"],
+        ),
         ForeignKeyConstraint(
             ["workspace_id", "document_version_id"],
             ["document_versions.workspace_id", "document_versions.id"],
@@ -283,6 +290,13 @@ class ExtractionRun(Base):
         CheckConstraint(_in_values("status", RUN_STATUSES), name="status_valid"),
         CheckConstraint("claim_generation >= 0", name="claim_generation_nonnegative"),
         Index("ix_extraction_runs_status_dispatch", "status", "dispatched_at"),
+        # Serves the queue listing: newest first within a workspace, id breaks ties.
+        Index(
+            "ix_extraction_runs_workspace_listing",
+            "workspace_id",
+            text("created_at DESC"),
+            text("id DESC"),
+        ),
     )
 
 

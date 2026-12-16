@@ -95,7 +95,7 @@ def clean_filename(raw: str) -> str:
     return name[:500]
 
 
-def _require_role(
+def require_role(
     session: Session, workspace_id: uuid.UUID, user_id: uuid.UUID, roles: frozenset[str]
 ) -> None:
     role = session.scalar(
@@ -158,7 +158,7 @@ def initiate_upload(
         )
     expires_at = datetime.now(UTC) + timedelta(seconds=settings.upload_url_expiry_seconds)
     with session.begin():
-        _require_role(session, workspace_id, user_id, UPLOAD_ROLES)
+        require_role(session, workspace_id, user_id, UPLOAD_ROLES)
         if document_id is None:
             document = Document(workspace_id=workspace_id, title=name[:500], created_by_id=user_id)
             session.add(document)
@@ -275,7 +275,7 @@ def complete_upload(
     a version that could not be decided (``UploadNotReadyError``) stays pending.
     """
     with session.begin():
-        _require_role(session, workspace_id, user_id, UPLOAD_ROLES)
+        require_role(session, workspace_id, user_id, UPLOAD_ROLES)
         version = session.scalars(
             select(DocumentVersion).where(
                 DocumentVersion.id == version_id, DocumentVersion.workspace_id == workspace_id
@@ -363,7 +363,7 @@ def download_url(
     version_id: uuid.UUID,
 ) -> tuple[str, int]:
     with session.begin():
-        _require_role(session, workspace_id, user_id, DOWNLOAD_ROLES)
+        require_role(session, workspace_id, user_id, DOWNLOAD_ROLES)
         version = session.scalars(
             select(DocumentVersion).where(
                 DocumentVersion.id == version_id, DocumentVersion.workspace_id == workspace_id
