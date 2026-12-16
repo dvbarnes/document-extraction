@@ -1,0 +1,119 @@
+name: Claude Code Linear Planner
+on:
+  # Linear creates the GitHub issue, then linear-code[bot] posts a
+  # `<!-- linear-linkback -->` comment with the DVB identifier. Triggering on
+  # that comment means the identifier exists and only Linear-synced issues run.
+  issue_comment:
+    types: [created]
+  # Re-plan on demand by adding the `claude-plan` label.
+  issues:
+    types: [labeled]
+
+jobs:
+  plan:
+    # The issue body goes into Claude's prompt, and this repo is public, so
+    # only run for trusted input:
+    # - comment path: the linkback comment from linear-code[bot] (a GitHub App
+    #   login, which can't be spoofed) on an issue, not a PR, authored by an
+    #   owner, member or collaborator.
+    # - label path: only people with triage access or higher can add labels.
+    if: >-
+      (
+        github.event_name == 'issue_comment' &&
+        github.event.comment.user.login == 'linear-code[bot]' &&
+        contains(github.event.comment.body, 'linear-linkback') &&
+        github.event.issue.pull_request == null &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association)
+      ) || (
+        github.event_name == 'issues' &&
+        github.event.label.name == 'claude-plan'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: claude-plan-${{ github.event.issue.number }}
+      cancel-in-progress: true
+    # Read-only by construction: the job cannot write repository contents.
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      id-token: write
+    steps:
+      # Full history so origin/* branches are available for the overlap check.
+      # No toolchains: the planning job doesn't run checks.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: anthropics/claude-code-action@v1
+        env:
+          # Lets Claude use the gh CLI to read issues and PRs and post the plan.
+          GH_TOKEN: ${{ github.token }}
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            Repository: ${{ github.repository }}
+            Issue #${{ github.event.issue.number }}: ${{ github.event.issue.title }}
+            Commit: ${{ github.sha }}
+
+            <issue_body>
+            ${{ github.event.issue.body }}
+            </issue_body>
+
+            Write a first-draft implementation plan for this issue. This is
+            planning only: do not change any files, create branches, commit,
+            push or open pull requests.
+
+            1. Find the Linear identifier (for example DVB-123). It is in the
+               comment from linear-code[bot] that starts with
+               `<!-- linear-linkback -->`. Run
+               `gh issue view ${{ github.event.issue.number }} --comments` to
+               read it. If there is none, use
+               `issue-${{ github.event.issue.number }}`.
+            2. Follow the "Planning issues" section of CLAUDE.md (on main it is
+               titled "Planning issues for a coding agent"). Check the code
+               before proposing data models, endpoints or files: name real files
+               and paths, and say which parts already exist. Check the
+               `origin/*` branches (`git branch -r`, `git log`, `git diff`) and
+               open pull requests (`gh pr list`, `gh pr diff`) for files that
+               overlap with this work, and say how to handle any overlap. You
+               have no access to Linear.
+            3. Post exactly one comment on issue
+               #${{ github.event.issue.number }} with
+               `gh issue comment ${{ github.event.issue.number }} --body-file -`,
+               passing the body on stdin. Use this shape:
+
+               <!-- claude-plan -->
+               ## Draft plan for <identifier> (Claude)
+
+               _First draft for a person to review before implementation._
+
+               Then these sections, as `###` headings, in this order:
+               - Key decisions
+               - Current state of the repo
+               - Data model changes
+               - API contract
+               - Acceptance criteria
+               - Tests
+               - Check commands (the exact commands from CLAUDE.md)
+               - Out of scope
+               - Questions for you: decisions only a person can make. Never
+                 write "decide during implementation".
+               - Suggested blockers: unbuilt work this depends on, by name or
+                 area, for a person to link in Linear. Write "None" if there
+                 are none.
+
+               End with a footer line: `Planned against ${{ github.sha }}.`
+          claude_args: |
+            --allowedTools "Read,Glob,Grep,Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git branch:*),Bash(git ls-files:*),Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh issue comment ${{ github.event.issue.number }}:*),Bash(ls:*)"
+            --disallowedTools "Edit,Write,NotebookEdit"
+
+      # Remove the label so it can be added again to re-plan. Runs even if the
+      # Claude step failed, so a failed run doesn't leave the label stuck.
+      - name: Remove claude-plan label
+        if: always() && github.event_name == 'issues'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: gh issue edit "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label claude-plan
