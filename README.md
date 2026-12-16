@@ -98,6 +98,27 @@ account with Codespaces access to the repository.
 Beyond that, usage may be charged, depending on your account or organization's
 settings and spending limit. Stop or delete Codespaces you are not using.
 
+## Claude workflows
+
+Two GitHub Actions workflows run Claude Code on Linear issues. Linear syncs each
+issue to a GitHub issue, and comments on the GitHub issue show up in the Linear
+issue's thread.
+
+- **Plan** ([`claude-plan.yml`](.github/workflows/claude-plan.yml)). When a
+  Linear issue is created, Claude reads the code, branches and open PRs and
+  posts a first-draft plan as a comment headed `## Draft plan for DVB-NNN`. It
+  can't change the repository: the job has read-only access to contents and
+  Claude has no edit tools. It runs only for issues opened by the repository's
+  owner, members or collaborators. To plan again, add the `claude-plan` label
+  to the GitHub issue. Each run posts a new comment, and the label is removed
+  afterwards so it can be added again.
+- **Implement** ([`claude.yml`](.github/workflows/claude.yml)). Add the
+  `claude` label to the GitHub issue. Claude implements the issue, runs
+  `make check` and opens a pull request.
+
+Adding either label needs triage access or higher. Both workflows need the
+`CLAUDE_CODE_OAUTH_TOKEN` repository secret.
+
 ## Projects
 
 A project is a workspace. The web app lists the projects the signed-in user
