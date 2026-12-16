@@ -146,7 +146,9 @@ If a check fails or you could not run it, say so; never claim it passed.
 
 - `claude.yml` implements an issue when it gets the `claude` label.
   `claude-plan.yml` posts a draft plan when Linear creates an issue, and again
-  when it gets the `claude-plan` label. The README describes both.
+  when it gets the `claude-plan` label. `claude-size.yml` sets a `size:` label
+  when an issue gets the `claude-size` label or is run by hand. The README
+  describes all three.
 - The Claude GitHub App's token can't push changes under `.github/workflows/`
   (it lacks the `workflows` permission). A person has to push workflow changes.
 - `issue_comment` and `issues` workflows run from the default branch, so they
