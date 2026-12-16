@@ -99,7 +99,7 @@ settings and spending limit. Stop or delete Codespaces you are not using.
 
 ## Claude workflows
 
-Two GitHub Actions workflows run Claude Code on Linear issues. Linear syncs each
+Three GitHub Actions workflows run Claude Code on Linear issues. Linear syncs each
 issue to a GitHub issue, and comments on the GitHub issue show up in the Linear
 issue's thread.
 
@@ -113,10 +113,23 @@ issue's thread.
   afterwards so it can be added again.
 - **Implement** ([`claude.yml`](.github/workflows/claude.yml)). Add the
   `claude` label to the GitHub issue. Claude implements the issue, runs
-  `make check` and opens a pull request.
+  `make check` and opens a pull request. It can't open a pull request for
+  changes under `.github/workflows/`: the workflow's token can't push them, so
+  a person has to implement and push those.
+- **Size** ([`claude-size.yml`](.github/workflows/claude-size.yml)). Add the
+  `claude-size` label to the GitHub issue, or run the workflow from the Actions
+  tab with the issue number. Claude reads the issue, any draft plan and the
+  code, and returns small, medium or large. The workflow, not Claude, then sets
+  one `size: small`, `size: medium` or `size: large` label (removing any other
+  `size:` label) and posts the reasoning as a comment headed `## Size:`. Linear
+  shows the label through its GitHub sync. Claude has read-only access, and an
+  invalid answer changes nothing. Like the plan workflow, it only sizes issues
+  opened by the owner, members or collaborators, and it removes the
+  `claude-size` label afterwards so it can be added again.
 
-Adding either label needs triage access or higher. Both workflows need the
-`CLAUDE_CODE_OAUTH_TOKEN` repository secret.
+Adding these labels needs triage access or higher, and running a workflow by
+hand needs write access. All three workflows need the `CLAUDE_CODE_OAUTH_TOKEN`
+repository secret.
 
 ## Projects
 
