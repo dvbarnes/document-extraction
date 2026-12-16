@@ -1,44 +1,24 @@
 import { screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { renderApp } from './test-utils'
-
-function mockFetch(status: number, body: unknown) {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status })),
-  )
-}
+import { json, mockApi, renderApp } from './test-utils'
 
 afterEach(() => {
   vi.unstubAllGlobals()
 })
 
 describe('App', () => {
-  it('shows the API as ready when all checks pass', async () => {
-    mockFetch(200, { status: 'ok', checks: { database: 'ok' } })
-    renderApp('/nowhere')
-    expect(await screen.findByText('ready')).toBeInTheDocument()
-    expect(screen.getByText('database: ok')).toBeInTheDocument()
-    expect(fetch).toHaveBeenCalledWith('/api/health/ready', expect.anything())
-  })
-
-  it('shows a not-found page with a link to projects', async () => {
-    mockFetch(200, { status: 'ok', checks: { database: 'ok' } })
+  it('shows a not-found page with a link to projects', () => {
+    mockApi(() => json(404, {}))
     renderApp('/nowhere')
     expect(screen.getByRole('heading', { name: 'Page not found' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Back to projects' })).toHaveAttribute('href', '/projects')
   })
 
-  it('shows which dependency is unavailable on 503', async () => {
-    mockFetch(503, { status: 'unavailable', checks: { database: 'unavailable' } })
+  it('shows only the app name in the header, with no API status', () => {
+    mockApi(() => json(404, {}))
     renderApp('/nowhere')
-    expect(await screen.findByText('not ready')).toBeInTheDocument()
-    expect(screen.getByText('database: unavailable')).toBeInTheDocument()
-  })
-
-  it('shows the API as unreachable when the request fails', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('network down')))
-    renderApp('/nowhere')
-    expect(await screen.findByText('unreachable')).toBeInTheDocument()
+    const header = screen.getByRole('banner')
+    expect(header).toHaveTextContent(/^Document Extraction$/)
+    expect(fetch).not.toHaveBeenCalledWith('/api/health/ready', expect.anything())
   })
 })

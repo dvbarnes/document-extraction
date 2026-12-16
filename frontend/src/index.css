@@ -22,24 +22,3 @@ body,
 body {
   margin: 0;
 }
-
-.status {
-  display: inline-block;
-  padding: 0.125rem 0.625rem;
-  border-radius: 999px;
-  font-weight: 600;
-}
-
-.status-ok {
-  background: rgb(22 163 74 / 15%);
-  color: #15803d;
-}
-
-.status-unavailable {
-  background: rgb(220 38 38 / 15%);
-  color: #b91c1c;
-}
-
-.status-checking {
-  background: rgb(120 113 108 / 15%);
-}

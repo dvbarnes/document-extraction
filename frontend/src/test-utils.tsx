@@ -26,15 +26,12 @@ export function json(status: number, body: unknown): Response {
 const DOCUMENTS_PATH = /^\/api\/projects\/[^/]+\/documents(\/|$)/
 
 /**
- * Stubs fetch. The readiness probe is answered automatically, and so are
- * document requests (an empty list) unless ``documents`` handles them.
+ * Stubs fetch. Document requests are answered with an empty list unless
+ * ``documents`` handles them.
  */
 export function mockApi(route: Route, documents?: Route) {
   const fn = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), 'http://localhost')
-    if (url.pathname === '/api/health/ready') {
-      return Promise.resolve(json(200, { status: 'ok', checks: { database: 'ok' } }))
-    }
     if (DOCUMENTS_PATH.test(url.pathname)) {
       return Promise.resolve(
         documents ? documents(url, init) : json(200, { items: [], next_cursor: null }),

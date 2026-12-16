@@ -55,8 +55,7 @@ pnpm install
 pnpm dev
 ```
 
-The web app shows whether the API is ready. The Vite dev server forwards
-`/api` requests to the API.
+The Vite dev server forwards `/api` requests to the API.
 
 To stop the services, run `docker compose down`. Your data stays in Docker
 volumes. Add `-v` to delete it as well.
