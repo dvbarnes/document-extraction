@@ -99,7 +99,7 @@ export function documentColumns(
       getActions: ({ row }) => [
         <GridActionsCellItem
           key="delete"
-          icon={<DeleteIcon />}
+          icon={<DeleteIcon color="error" />}
           label={`Delete ${row.title}`}
           onClick={() => onDelete(row)}
         />,
