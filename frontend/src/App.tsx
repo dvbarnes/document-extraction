@@ -1,5 +1,9 @@
+import { AppBar, Box, Container, Link as MuiLink, Toolbar, Typography } from '@mui/material'
 import { useEffect, useState } from 'react'
+import { Link, Navigate, Route, Routes } from 'react-router'
 import { fetchReadiness, type Readiness } from './api'
+import ProjectPage from './projects/ProjectPage'
+import ProjectsPage from './projects/ProjectsPage'
 
 type ApiState =
   | { kind: 'checking' }
@@ -7,6 +11,22 @@ type ApiState =
   | { kind: 'unreachable' }
 
 function App() {
+  return (
+    <>
+      <Header />
+      <main>
+        <Routes>
+          <Route path="/" element={<Navigate to="/projects" replace />} />
+          <Route path="/projects" element={<ProjectsPage />} />
+          <Route path="/projects/:projectId" element={<ProjectPage />} />
+          <Route path="*" element={<NotFound />} />
+        </Routes>
+      </main>
+    </>
+  )
+}
+
+function Header() {
   const [api, setApi] = useState<ApiState>({ kind: 'checking' })
 
   useEffect(() => {
@@ -20,21 +40,40 @@ function App() {
   }, [])
 
   return (
-    <main>
-      <h1>Document Extraction</h1>
-      <p>
-        API: <StatusBadge state={api} />
-      </p>
-      {api.kind === 'reachable' && (
-        <ul aria-label="Dependency checks">
-          {Object.entries(api.readiness.checks).map(([name, status]) => (
-            <li key={name}>
-              {name}: {status}
-            </li>
-          ))}
-        </ul>
-      )}
-    </main>
+    <AppBar position="static">
+      <Toolbar sx={{ gap: 2, flexWrap: 'wrap' }}>
+        <Typography variant="h6" component={Link} to="/projects" sx={{ color: 'inherit', textDecoration: 'none', flexGrow: 1 }}>
+          Document Extraction
+        </Typography>
+        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+          <span>
+            API: <StatusBadge state={api} />
+          </span>
+          {api.kind === 'reachable' && (
+            <ul aria-label="Dependency checks" style={{ margin: 0, padding: 0, listStyle: 'none' }}>
+              {Object.entries(api.readiness.checks).map(([name, status]) => (
+                <li key={name}>
+                  {name}: {status}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Box>
+      </Toolbar>
+    </AppBar>
+  )
+}
+
+function NotFound() {
+  return (
+    <Container maxWidth="md" sx={{ py: 4 }}>
+      <Typography variant="h4" component="h1" gutterBottom>
+        Page not found
+      </Typography>
+      <MuiLink component={Link} to="/projects">
+        Back to projects
+      </MuiLink>
+    </Container>
   )
 }
 

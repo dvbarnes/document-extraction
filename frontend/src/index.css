@@ -13,14 +13,13 @@
   }
 }
 
+html,
 body {
-  margin: 0;
+  height: 100%;
 }
 
-main {
-  max-width: 40rem;
-  margin: 4rem auto;
-  padding: 0 1.5rem;
+body {
+  margin: 0;
 }
 
 .status {

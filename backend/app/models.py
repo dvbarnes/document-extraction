@@ -87,8 +87,12 @@ class Workspace(Base):
     id: Mapped[uuid.UUID] = _uuid_pk()
     name: Mapped[str] = mapped_column(String(200))
     slug: Mapped[str] = mapped_column(String(100), unique=True)
+    description: Mapped[str | None] = mapped_column(String(1000))
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _updated_at()
+    # Set when an owner deletes the project. Deleted projects are hidden from the
+    # projects API, but their rows (documents, runs, audit events) are kept.
+    deleted_at: Mapped[datetime | None]
 
     __table_args__ = (CheckConstraint("slug ~ '^[a-z0-9][a-z0-9-]*$'", name="slug_format"),)
 

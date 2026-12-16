@@ -98,6 +98,30 @@ account with Codespaces access to the repository.
 Beyond that, usage may be charged, depending on your account or organization's
 settings and spending limit. Stop or delete Codespaces you are not using.
 
+## Projects
+
+A project is a workspace. The web app lists the projects the signed-in user
+belongs to at `/projects` and opens one at `/projects/:id`. The server decides
+who the caller is; the API never accepts a `user_id` or `workspace_id` from the
+client. Until authentication (DVB-39) lands, `app/auth.py` answers `401` to every
+request, so these endpoints are closed.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/projects?limit=25&cursor=...` | `{items: [ProjectView], next_cursor}` for projects the caller belongs to, newest first. `limit` is 1–100. An invalid cursor returns `422 {detail: {code: "invalid_cursor", message}}`. |
+| `POST /api/projects` with `{name, description?}` | Creates the project, an `owner` membership for the caller and a `workspace.created` audit event in one transaction. Returns `201 ProjectView`. `name` is trimmed, 1–200 characters. `description` is trimmed, up to 1000; empty becomes `null`. |
+| `GET /api/projects/{id}` | `ProjectView`. Returns `404 {detail: {code: "not_found", message}}` when the project does not exist, the caller is not a member, or the ID is not a UUID. |
+| `PATCH /api/projects/{id}` with `{name?, description?}` | Owners and admins. Changes only the fields sent, with the same trimming and limits as create; a null or empty `description` clears it. Writes a `workspace.updated` audit event listing the changed fields, or nothing if no value changed. Returns `200 ProjectView`. Reviewers and viewers get `403 {detail: {code: "forbidden", message}}`; missing, deleted or inaccessible projects get `404`. |
+| `DELETE /api/projects/{id}` | Owner only. Marks the project deleted and writes a `workspace.deleted` audit event in one transaction. Returns `204`. A member who is not the owner gets `403 {detail: {code: "forbidden", message}}`. A missing, already deleted or inaccessible project returns the same `404` as above. |
+
+`ProjectView` is `{id, name, description, role, created_at, updated_at}`. All
+endpoints return `401` when the caller is not signed in.
+
+**Deleting is a soft delete.** It sets `workspaces.deleted_at`. The project
+disappears from every projects endpoint for every member, but its documents,
+runs, audit events and stored files are kept. Nothing in the app restores a
+deleted project yet, and permanent removal belongs to data retention (DVB-50).
+
 ## Health checks
 
 | Endpoint | Meaning |
