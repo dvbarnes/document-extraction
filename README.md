@@ -98,6 +98,23 @@ account with Codespaces access to the repository.
 Beyond that, usage may be charged, depending on your account or organization's
 settings and spending limit. Stop or delete Codespaces you are not using.
 
+## Projects
+
+A project is a workspace. The web app lists the projects the signed-in user
+belongs to at `/projects` and opens one at `/projects/:id`. The server decides
+who the caller is; the API never accepts a `user_id` or `workspace_id` from the
+client. Until authentication (DVB-39) lands, `app/auth.py` answers `401` to every
+request, so these endpoints are closed.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /api/projects?limit=25&cursor=...` | `{items: [ProjectView], next_cursor}` for projects the caller belongs to, newest first. `limit` is 1–100. An invalid cursor returns `422 {detail: {code: "invalid_cursor", message}}`. |
+| `POST /api/projects` with `{name, description?}` | Creates the project, an `owner` membership for the caller and a `workspace.created` audit event in one transaction. Returns `201 ProjectView`. `name` is trimmed, 1–200 characters. `description` is trimmed, up to 1000; empty becomes `null`. |
+| `GET /api/projects/{id}` | `ProjectView`. Returns `404 {detail: {code: "not_found", message}}` when the project does not exist, the caller is not a member, or the ID is not a UUID. |
+
+`ProjectView` is `{id, name, description, role, created_at, updated_at}`. All
+three endpoints return `401` when the caller is not signed in.
+
 ## Health checks
 
 | Endpoint | Meaning |
