@@ -98,6 +98,8 @@ export function useUploads(projectId: string) {
   return { items, add, retry, dismiss }
 }
 
+export type Uploads = ReturnType<typeof useUploads>
+
 function messageOf(error: unknown): string {
   return error instanceof ApiError ? error.message : 'The upload failed. Please try again.'
 }

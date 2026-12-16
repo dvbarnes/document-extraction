@@ -1,15 +1,22 @@
-import { Alert, Button, Container, Link as MuiLink, Skeleton, Typography } from '@mui/material'
+import { Alert, Box, Button, Container, Link as MuiLink, Skeleton, Stack, Typography } from '@mui/material'
 import { Link, useParams } from 'react-router'
 import DocumentTable from '../documents/DocumentTable'
+import UploadButton from '../documents/UploadButton'
+import { useUploads } from '../documents/useUploads'
 import { ApiError } from './api'
 import { useProject } from './queries'
 
 export default function ProjectPage() {
   const { projectId = '' } = useParams()
   const project = useProject(projectId)
+  const uploads = useUploads(projectId)
 
   return (
-    <Container maxWidth="lg" sx={{ py: 4 }}>
+    // A full-height column so the document grid can take the rest of the page.
+    <Container
+      maxWidth="lg"
+      sx={{ py: 4, height: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' }}
+    >
       {project.isPending && (
         <div role="status" aria-label="Loading project">
           <Skeleton variant="text" height={56} width="50%" />
@@ -43,15 +50,28 @@ export default function ProjectPage() {
           <MuiLink component={Link} to="/projects">
             All projects
           </MuiLink>
-          <Typography variant="h4" component="h1" sx={{ overflowWrap: 'anywhere', mt: 1 }}>
-            {project.data.name}
-          </Typography>
-          {project.data.description && (
-            <Typography color="text.secondary" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-              {project.data.description}
-            </Typography>
-          )}
-          <DocumentTable project={project.data} />
+          <Stack
+            direction={{ xs: 'column', sm: 'row' }}
+            spacing={2}
+            sx={{ justifyContent: 'space-between', alignItems: { xs: 'stretch', sm: 'flex-start' }, mt: 1 }}
+          >
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="h4" component="h1" sx={{ overflowWrap: 'anywhere' }}>
+                {project.data.name}
+              </Typography>
+              {project.data.description && (
+                <Typography color="text.secondary" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                  {project.data.description}
+                </Typography>
+              )}
+            </Box>
+            {project.data.role !== 'viewer' && (
+              <Box sx={{ flexShrink: 0 }}>
+                <UploadButton onFiles={uploads.add} />
+              </Box>
+            )}
+          </Stack>
+          <DocumentTable project={project.data} uploads={uploads} />
         </>
       )}
     </Container>

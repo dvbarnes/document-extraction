@@ -22,7 +22,7 @@ import type { DateRange } from './DateRangeFilter'
 import DeleteDocumentDialog from './DeleteDocumentDialog'
 import { useDocuments } from './queries'
 import UploadButton, { UploadList } from './UploadButton'
-import { useUploads } from './useUploads'
+import type { Uploads } from './useUploads'
 
 const PAGE_SIZES = [10, 25, 50, 100]
 const DEFAULT_ORDER: Record<SortField, SortOrder> = {
@@ -147,7 +147,8 @@ function NoRows({
   )
 }
 
-export default function DocumentTable({ project }: { project: Project }) {
+/** The project's documents. The page owns the uploads so its header can hold the upload button. */
+export default function DocumentTable({ project, uploads }: { project: Project; uploads: Uploads }) {
   const [params, setParams] = useSearchParams()
   const query = readQuery(params)
   // Cursors of the pages shown so far. cursors[i] loads page i; the first is null.
@@ -155,7 +156,6 @@ export default function DocumentTable({ project }: { project: Project }) {
   // The grid's own copy, so a filter being edited (no value yet) stays in the panel.
   const [filterModel, setFilterModel] = useState(() => toFilterModel(query))
   const [toDelete, setToDelete] = useState<DocumentItem | null>(null)
-  const uploads = useUploads(project.id)
 
   const page = cursors.length - 1
   const documents = useDocuments(project.id, query, cursors[page])
@@ -205,12 +205,7 @@ export default function DocumentTable({ project }: { project: Project }) {
   }
 
   return (
-    <Stack spacing={2} sx={{ mt: 3 }}>
-      {canUpload && (
-        <Stack direction="row" sx={{ justifyContent: 'flex-end' }}>
-          <UploadButton onFiles={uploads.add} />
-        </Stack>
-      )}
+    <Stack spacing={2} sx={{ mt: 3, flex: 1, minHeight: 0 }}>
       <UploadList items={uploads.items} onRetry={uploads.retry} onDismiss={uploads.dismiss} />
       {documents.isError ? (
         <Alert
@@ -256,7 +251,9 @@ export default function DocumentTable({ project }: { project: Project }) {
               onFiles: canUpload ? uploads.add : undefined,
             },
           }}
-          sx={{ '--DataGrid-overlayHeight': '160px' }}
+          // Fills the rest of the page and scrolls its rows; below the minimum
+          // height the page scrolls instead.
+          sx={{ flex: 1, minHeight: 320, '--DataGrid-overlayHeight': '160px' }}
         />
       )}
       <DeleteDocumentDialog
