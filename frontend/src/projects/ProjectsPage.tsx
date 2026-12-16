@@ -17,7 +17,7 @@ import {
   Typography,
 } from '@mui/material'
 import { useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import type { Project } from './api'
 import CreateProjectDialog from './CreateProjectDialog'
 import DeleteProjectDialog from './DeleteProjectDialog'
@@ -29,10 +29,7 @@ export default function ProjectsPage() {
   const projects = useProjects()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [created, setCreated] = useState<Project | null>(null)
-  // Set by the project page after a successful delete.
-  const location = useLocation()
-  const deletedName = (location.state as { deletedProjectName?: string } | null)?.deletedProjectName
-  const [deletedNotice, setDeletedNotice] = useState(deletedName !== undefined)
+  const [deletedNotice, setDeletedNotice] = useState(false)
   const [toDelete, setToDelete] = useState<Project | null>(null)
   const [toEdit, setToEdit] = useState<Project | null>(null)
   const [savedNotice, setSavedNotice] = useState(false)
@@ -217,12 +214,7 @@ export default function ProjectsPage() {
       <Snackbar
         open={deletedNotice}
         autoHideDuration={6000}
-        onClose={(_, reason) => {
-          if (reason === 'clickaway') return
-          setDeletedNotice(false)
-          // Clear the state so a reload doesn't show the notice again.
-          void navigate('.', { replace: true, state: null })
-        }}
+        onClose={(_, reason) => reason !== 'clickaway' && setDeletedNotice(false)}
         message="Project deleted"
       />
     </Container>

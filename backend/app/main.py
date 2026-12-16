@@ -9,6 +9,7 @@ from sqlalchemy import Engine
 
 from app.config import get_settings
 from app.db import check_database, get_engine
+from app.documents.api import router as documents_router
 from app.jobs.api import router as runs_router
 from app.projects.api import router as projects_router
 from app.uploads.api import router as uploads_router
@@ -64,4 +65,5 @@ def create_app() -> FastAPI:
     app.include_router(runs_router, prefix="/api")
     app.include_router(projects_router, prefix="/api")
     app.include_router(uploads_router, prefix="/api")
+    app.include_router(documents_router, prefix="/api")
     return app

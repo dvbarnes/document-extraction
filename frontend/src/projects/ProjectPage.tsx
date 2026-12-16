@@ -1,18 +1,22 @@
-import { Alert, Button, Container, Link as MuiLink, Skeleton, Stack, Typography } from '@mui/material'
-import { useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { Alert, Box, Button, Container, Link as MuiLink, Skeleton, Stack, Typography } from '@mui/material'
+import { Link, useParams } from 'react-router'
+import DocumentTable from '../documents/DocumentTable'
+import UploadButton from '../documents/UploadButton'
+import { useUploads } from '../documents/useUploads'
 import { ApiError } from './api'
-import DeleteProjectDialog from './DeleteProjectDialog'
 import { useProject } from './queries'
 
 export default function ProjectPage() {
   const { projectId = '' } = useParams()
-  const navigate = useNavigate()
   const project = useProject(projectId)
-  const [deleteOpen, setDeleteOpen] = useState(false)
+  const uploads = useUploads(projectId)
 
   return (
-    <Container maxWidth="md" sx={{ py: 4 }}>
+    // A full-height column so the document grid can take the rest of the page.
+    <Container
+      maxWidth="lg"
+      sx={{ py: 4, height: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' }}
+    >
       {project.isPending && (
         <div role="status" aria-label="Loading project">
           <Skeleton variant="text" height={56} width="50%" />
@@ -49,30 +53,25 @@ export default function ProjectPage() {
           <Stack
             direction={{ xs: 'column', sm: 'row' }}
             spacing={2}
-            sx={{ justifyContent: 'space-between', alignItems: { xs: 'stretch', sm: 'center' }, mt: 1 }}
+            sx={{ justifyContent: 'space-between', alignItems: { xs: 'stretch', sm: 'flex-start' }, mt: 1 }}
           >
-            <Typography variant="h4" component="h1" sx={{ overflowWrap: 'anywhere' }}>
-              {project.data.name}
-            </Typography>
-            {project.data.role === 'owner' && (
-              <Button color="error" variant="outlined" onClick={() => setDeleteOpen(true)}>
-                Delete project
-              </Button>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="h4" component="h1" sx={{ overflowWrap: 'anywhere' }}>
+                {project.data.name}
+              </Typography>
+              {project.data.description && (
+                <Typography color="text.secondary" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                  {project.data.description}
+                </Typography>
+              )}
+            </Box>
+            {project.data.role !== 'viewer' && (
+              <Box sx={{ flexShrink: 0 }}>
+                <UploadButton onFiles={uploads.add} />
+              </Box>
             )}
           </Stack>
-          {project.data.description && (
-            <Typography color="text.secondary" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-              {project.data.description}
-            </Typography>
-          )}
-          <DeleteProjectDialog
-            project={project.data}
-            open={deleteOpen}
-            onClose={() => setDeleteOpen(false)}
-            onDeleted={() =>
-              void navigate('/projects', { state: { deletedProjectName: project.data.name } })
-            }
-          />
+          <DocumentTable project={project.data} uploads={uploads} />
         </>
       )}
     </Container>

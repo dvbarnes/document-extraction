@@ -172,68 +172,14 @@ describe('project page', () => {
   })
 })
 
-describe('delete project', () => {
-  it('lets the owner delete after confirming, then returns to the list', async () => {
+describe('project page', () => {
+  it('has no delete button, even for the owner', async () => {
     const p = project(5)
-    let deleted = false
-    const fetchMock = mockApi((url, init) => {
-      if (init?.method === 'DELETE') {
-        deleted = true
-        return new Response(null, { status: 204 })
-      }
-      if (url.pathname === `/api/projects/${p.id}`) return json(200, p)
-      return json(200, { items: deleted ? [] : [p], next_cursor: null })
-    })
-    renderApp(`/projects/${p.id}`)
-
-    await userEvent.click(await screen.findByRole('button', { name: 'Delete project' }))
-    const dialog = screen.getByRole('dialog', { name: 'Delete project?' })
-    expect(within(dialog).getByText(/Project 5/)).toBeInTheDocument()
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
-
-    expect(await screen.findByRole('heading', { name: 'Projects' })).toBeInTheDocument()
-    expect(await screen.findByText('Project deleted')).toBeInTheDocument()
-    expect(await screen.findByText('No projects yet')).toBeInTheDocument()
-    const deleteCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'DELETE')
-    expect(String(deleteCall?.[0])).toBe(`/api/projects/${p.id}`)
-  })
-
-  it('does nothing when the owner cancels', async () => {
-    const p = project(6)
-    const fetchMock = mockApi(() => json(200, p))
-    renderApp(`/projects/${p.id}`)
-
-    await userEvent.click(await screen.findByRole('button', { name: 'Delete project' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-
-    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false)
-  })
-
-  it('hides the delete button from members who are not the owner', async () => {
-    const p = { ...project(7), role: 'reviewer' }
     mockApi(() => json(200, p))
     renderApp(`/projects/${p.id}`)
 
-    expect(await screen.findByRole('heading', { name: 'Project 7' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Delete project' })).not.toBeInTheDocument()
-  })
-
-  it('keeps the dialog open with an error when the delete fails', async () => {
-    const p = project(8)
-    mockApi((_, init) =>
-      init?.method === 'DELETE'
-        ? json(403, { detail: { code: 'forbidden', message: 'Only the project owner can delete it.' } })
-        : json(200, p),
-    )
-    renderApp(`/projects/${p.id}`)
-
-    await userEvent.click(await screen.findByRole('button', { name: 'Delete project' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
-
-    const dialog = screen.getByRole('dialog', { name: 'Delete project?' })
-    expect(await within(dialog).findByText('Only the project owner can delete it.')).toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled()
+    expect(await screen.findByRole('heading', { name: 'Project 5' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /delete/i })).not.toBeInTheDocument()
   })
 })
 
@@ -284,6 +230,23 @@ describe('delete from the list', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(screen.getByText('Project 3')).toBeInTheDocument()
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false)
+  })
+
+  it('keeps the dialog open with an error when the delete fails', async () => {
+    const p = project(8)
+    mockApi((_, init) =>
+      init?.method === 'DELETE'
+        ? json(403, { detail: { code: 'forbidden', message: 'Only the project owner can delete it.' } })
+        : json(200, { items: [p], next_cursor: null }),
+    )
+    renderApp('/projects')
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete Project 8' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+
+    const dialog = screen.getByRole('dialog', { name: 'Delete project?' })
+    expect(await within(dialog).findByText('Only the project owner can delete it.')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled()
   })
 })
 
