@@ -48,6 +48,16 @@ const listCalls = (fetchMock: ReturnType<typeof mockApi>) =>
 
 const lastList = (fetchMock: ReturnType<typeof mockApi>) => listCalls(fetchMock).at(-1)!
 const location = () => screen.getByTestId('location').textContent ?? ''
+// A DataGrid column header. Once sorted, its name also includes the sort icon's label.
+const columnHeader = (name: string) => screen.getByRole('columnheader', { name: new RegExp(`^${name}`) })
+// Clicking a column header's title sorts by that column.
+const sortHeader = (name: string) => within(columnHeader(name)).getByText(name)
+// Opens a column's filter panel from its column menu.
+async function openFilter(name: string) {
+  await userEvent.click(within(columnHeader(name)).getByLabelText(`${name} column menu`))
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Filter' }))
+  return screen.findByRole('dialog', { name: 'Show filters' })
+}
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -57,10 +67,8 @@ afterEach(() => {
 describe('document table states', () => {
   it('shows skeleton rows while loading', async () => {
     setup(() => new Promise<Response>(() => {}))
-    expect(await screen.findByRole('table', { name: 'Documents' })).toHaveAttribute(
-      'aria-busy',
-      'true',
-    )
+    const grid = await screen.findByRole('grid', { name: 'Documents' })
+    expect(grid.querySelector('.MuiDataGrid-skeletonLoadingOverlay')).not.toBeNull()
   })
 
   it('shows an error and retries', async () => {
@@ -87,7 +95,7 @@ describe('document table states', () => {
     const fetchMock = setup((url) => (url.searchParams.get('q') ? page([]) : page([doc(1)])), 'owner',
       `/projects/${PROJECT.id}?q=zzz`)
     expect(await screen.findByText('No documents match these filters')).toBeInTheDocument()
-    await userEvent.click(screen.getAllByRole('button', { name: 'Clear filters' })[1])
+    await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
     expect(await screen.findByText('Document 1')).toBeInTheDocument()
     expect(location()).toBe(`/projects/${PROJECT.id}`)
     expect(lastList(fetchMock).searchParams.has('q')).toBe(false)
@@ -103,7 +111,7 @@ describe('document table states', () => {
         }),
       ]),
     )
-    const row = (await screen.findByText('Document 1')).closest('tr')!
+    const row = (await screen.findByText('Document 1')).closest<HTMLElement>('[role="row"]')!
     expect(within(row).getByText('invoice.pdf')).toBeInTheDocument()
     expect(within(row).getByText('Ready')).toBeInTheDocument()
     expect(within(row).getByText('1.5 KB')).toBeInTheDocument()
@@ -117,24 +125,27 @@ describe('filters, sorting and URL', () => {
     const fetchMock = setup(() => page([doc(1)]))
     await screen.findByText('Document 1')
     expect(lastList(fetchMock).searchParams.get('sort')).toBe('uploaded_at')
-    await userEvent.click(screen.getByRole('button', { name: 'Title' }))
+    await userEvent.click(sortHeader('Title'))
     await waitFor(() => expect(lastList(fetchMock).searchParams.get('sort')).toBe('title'))
     expect(lastList(fetchMock).searchParams.get('order')).toBe('asc')
     expect(location()).toContain('sort=title')
-    await userEvent.click(screen.getByRole('button', { name: 'Title' }))
+    await waitFor(() => expect(columnHeader('Title')).toHaveAttribute('aria-sort', 'ascending'))
+    await userEvent.click(sortHeader('Title'))
     await waitFor(() => expect(lastList(fetchMock).searchParams.get('order')).toBe('desc'))
-    await userEvent.click(screen.getByRole('button', { name: 'Size' }))
+    await userEvent.click(sortHeader('Size'))
     await waitFor(() => expect(lastList(fetchMock).searchParams.get('sort')).toBe('size'))
     expect(lastList(fetchMock).searchParams.get('order')).toBe('desc')
   })
 
-  it('debounces search', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+  it('debounces the title filter', async () => {
     const fetchMock = setup(() => page([doc(1)]))
     await screen.findByText('Document 1')
+    const panel = await openFilter('Title')
+    vi.useFakeTimers({ shouldAdvanceTime: true })
     const before = listCalls(fetchMock).length
-    fireEvent.change(screen.getByLabelText('Search'), { target: { value: 'inv' } })
-    fireEvent.change(screen.getByLabelText('Search'), { target: { value: 'invoice' } })
+    const input = within(panel).getByRole('textbox', { name: 'Value' })
+    fireEvent.change(input, { target: { value: 'inv' } })
+    fireEvent.change(input, { target: { value: 'invoice' } })
     await act(() => vi.advanceTimersByTimeAsync(250))
     expect(listCalls(fetchMock)).toHaveLength(before)
     await act(() => vi.advanceTimersByTimeAsync(100))
@@ -143,28 +154,35 @@ describe('filters, sorting and URL', () => {
     expect(location()).toContain('q=invoice')
   })
 
-  it('filters by status and date range, then clears', async () => {
+  it('filters by status from the column, then removes the filter', async () => {
     const fetchMock = setup(() => page([doc(1)]))
     await screen.findByText('Document 1')
-    await userEvent.click(screen.getByRole('combobox', { name: 'Status' }))
+    const panel = await openFilter('Status')
+    await userEvent.click(within(panel).getByRole('combobox', { name: 'Value' }))
     await userEvent.click(await screen.findByRole('option', { name: 'Rejected' }))
-    await userEvent.click(screen.getByRole('option', { name: 'Ready' }))
-    await userEvent.keyboard('{Escape}')
+    await userEvent.click(within(panel).getByRole('combobox', { name: 'Value' }))
+    await userEvent.click(await screen.findByRole('option', { name: 'Ready' }))
     await waitFor(() => expect(lastList(fetchMock).searchParams.get('status')).toBe('rejected,ready'))
-    fireEvent.change(screen.getByLabelText('Uploaded from'), { target: { value: '2026-12-01' } })
-    fireEvent.change(screen.getByLabelText('Uploaded to'), { target: { value: '2026-12-31' } })
+    expect(location()).toContain('status=rejected%2Cready')
+
+    await userEvent.click(within(panel).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(lastList(fetchMock).searchParams.has('status')).toBe(false))
+    expect(location()).toBe(`/projects/${PROJECT.id}`)
+  })
+
+  it('filters the Uploaded column by a date range', async () => {
+    const fetchMock = setup(() => page([doc(1)]))
+    await screen.findByText('Document 1')
+    const panel = await openFilter('Uploaded')
+    fireEvent.change(within(panel).getByLabelText('Uploaded from'), { target: { value: '2026-12-01' } })
+    fireEvent.change(within(panel).getByLabelText('Uploaded to'), { target: { value: '2026-12-31' } })
     await waitFor(() => expect(lastList(fetchMock).searchParams.get('uploaded_to')).toBe('2026-12-31'))
     expect(lastList(fetchMock).searchParams.get('uploaded_from')).toBe('2026-12-01')
     expect(location()).toContain('from=2026-12-01')
     expect(location()).toContain('to=2026-12-31')
-
-    await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
-    await waitFor(() => expect(lastList(fetchMock).searchParams.has('status')).toBe(false))
-    expect(lastList(fetchMock).searchParams.has('uploaded_from')).toBe(false)
-    expect(location()).toBe(`/projects/${PROJECT.id}`)
   })
 
-  it('restores filters, sort and page size from the URL', async () => {
+  it('restores the filter, sort and page size from the URL, one filter only', async () => {
     const fetchMock = setup(
       () => page([doc(1)]),
       'owner',
@@ -173,11 +191,14 @@ describe('filters, sorting and URL', () => {
     await screen.findByText('Document 1')
     const params = lastList(fetchMock).searchParams
     expect(params.get('q')).toBe('abc')
-    expect(params.get('status')).toBe('ready')
+    // The grid shows one filter at a time, so a second one in the URL is dropped.
+    expect(params.has('status')).toBe(false)
     expect(params.get('sort')).toBe('size')
     expect(params.get('order')).toBe('asc')
     expect(params.get('limit')).toBe('50')
-    expect(screen.getByLabelText('Search')).toHaveValue('abc')
+    expect(within(columnHeader('Title')).getByLabelText('Show filters')).toBeInTheDocument()
+    const panel = await openFilter('Title')
+    expect(within(panel).getByRole('textbox', { name: 'Value' })).toHaveValue('abc')
   })
 })
 
@@ -216,7 +237,7 @@ describe('paging', () => {
     await screen.findByText('Document 1')
     await userEvent.click(screen.getByRole('button', { name: /next page/i }))
     await screen.findByText('Document 3')
-    await userEvent.click(screen.getByRole('button', { name: 'Title' }))
+    await userEvent.click(sortHeader('Title'))
     await waitFor(() => expect(lastList(fetchMock).searchParams.has('cursor')).toBe(false))
     expect(await screen.findByText('Document 1')).toBeInTheDocument()
 

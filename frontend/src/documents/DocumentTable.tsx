@@ -1,23 +1,12 @@
-import DeleteIcon from '@mui/icons-material/Delete'
+import { Alert, Button, Stack, Typography } from '@mui/material'
 import {
-  Alert,
-  Button,
-  Chip,
-  IconButton,
-  Skeleton,
-  Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TablePagination,
-  TableRow,
-  TableSortLabel,
-  Tooltip,
-  Typography,
-} from '@mui/material'
-import { useState } from 'react'
+  DataGrid,
+  type GridFilterItem,
+  type GridFilterModel,
+  type GridPaginationModel,
+  type GridSortModel,
+} from '@mui/x-data-grid'
+import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import type { Project } from '../projects/api'
 import {
@@ -28,10 +17,10 @@ import {
   type SortField,
   type SortOrder,
 } from './api'
+import { documentColumns } from './columns'
+import type { DateRange } from './DateRangeFilter'
 import DeleteDocumentDialog from './DeleteDocumentDialog'
-import DocumentFilters from './DocumentFilters'
 import { useDocuments } from './queries'
-import { formatSize, STATUS_COLORS, STATUS_LABELS } from './status'
 import UploadButton, { UploadList } from './UploadButton'
 import { useUploads } from './useUploads'
 
@@ -41,7 +30,16 @@ const DEFAULT_ORDER: Record<SortField, SortOrder> = {
   title: 'asc',
   size: 'desc',
 }
+/** How long the grid waits after typing in a filter before searching. */
+const SEARCH_DEBOUNCE_MS = 300
+const SEARCH_MAX_LENGTH = 200
+const NO_FILTERS = { q: '', status: [], from: '', to: '' } satisfies Partial<DocumentQuery>
 
+/**
+ * Reads the query from the URL. The free DataGrid has one column filter at a
+ * time, so only the first of search, status and date range is kept: a filter
+ * the grid can't show must not narrow the list.
+ */
 function readQuery(params: URLSearchParams): DocumentQuery {
   const sort = (['uploaded_at', 'title', 'size'] as const).find((s) => s === params.get('sort'))
   const field = sort ?? 'uploaded_at'
@@ -49,13 +47,20 @@ function readQuery(params: URLSearchParams): DocumentQuery {
     ? (params.get('order') as SortOrder)
     : DEFAULT_ORDER[field]
   const limit = Number(params.get('limit'))
+  const q = (params.get('q') ?? '').trim().slice(0, SEARCH_MAX_LENGTH)
+  const status = (params.get('status') ?? '')
+    .split(',')
+    .filter((s): s is DocumentStatus => DOCUMENT_STATUSES.includes(s as DocumentStatus))
+  const from = params.get('from') ?? ''
+  const to = params.get('to') ?? ''
+  const filter: Partial<DocumentQuery> = q
+    ? { q }
+    : status.length
+      ? { status }
+      : { from, to }
   return {
-    q: params.get('q') ?? '',
-    status: (params.get('status') ?? '')
-      .split(',')
-      .filter((s): s is DocumentStatus => DOCUMENT_STATUSES.includes(s as DocumentStatus)),
-    from: params.get('from') ?? '',
-    to: params.get('to') ?? '',
+    ...NO_FILTERS,
+    ...filter,
     sort: field,
     order,
     limit: PAGE_SIZES.includes(limit) ? limit : 25,
@@ -76,15 +81,79 @@ function writeQuery(query: DocumentQuery): URLSearchParams {
   return params
 }
 
-const TEXT_CELL = { overflowWrap: 'anywhere', wordBreak: 'break-word', maxWidth: 280 } as const
+/** The grid's filter model for the filter in the URL. */
+function toFilterModel(query: DocumentQuery): GridFilterModel {
+  const item: GridFilterItem | null = query.q
+    ? { id: 1, field: 'title', operator: 'contains', value: query.q }
+    : query.status.length
+      ? { id: 1, field: 'status', operator: 'isAnyOf', value: query.status }
+      : query.from || query.to
+        ? { id: 1, field: 'uploaded_at', operator: 'between', value: { from: query.from, to: query.to } }
+        : null
+  return { items: item ? [item] : [] }
+}
+
+/** The query filters for the grid's (single) filter item. */
+function fromFilterModel(model: GridFilterModel): Partial<DocumentQuery> {
+  const item = model.items[0]
+  if (!item) return NO_FILTERS
+  if (item.field === 'title' && typeof item.value === 'string') {
+    return { ...NO_FILTERS, q: item.value.trim().slice(0, SEARCH_MAX_LENGTH) }
+  }
+  if (item.field === 'status' && Array.isArray(item.value)) {
+    return { ...NO_FILTERS, status: item.value as DocumentStatus[] }
+  }
+  if (item.field === 'uploaded_at' && item.value) {
+    const range = item.value as DateRange
+    return { ...NO_FILTERS, from: range.from, to: range.to }
+  }
+  return NO_FILTERS
+}
+
+const sameFilters = (a: Partial<DocumentQuery>, b: DocumentQuery) =>
+  a.q === b.q && a.from === b.from && a.to === b.to && a.status?.join() === b.status.join()
+
+declare module '@mui/x-data-grid' {
+  interface NoRowsOverlayPropsOverrides {
+    filtered: boolean
+    onClear: () => void
+    onFiles?: (files: File[]) => void
+  }
+}
+
+function NoRows({
+  filtered,
+  onClear,
+  onFiles,
+}: {
+  filtered: boolean
+  onClear: () => void
+  onFiles?: (files: File[]) => void
+}) {
+  return (
+    <Stack spacing={1} sx={{ alignItems: 'center', justifyContent: 'center', height: '100%' }}>
+      {filtered ? (
+        <>
+          <Typography>No documents match these filters</Typography>
+          <Button onClick={onClear}>Clear filters</Button>
+        </>
+      ) : (
+        <>
+          <Typography>No documents yet</Typography>
+          {onFiles && <UploadButton onFiles={onFiles} />}
+        </>
+      )}
+    </Stack>
+  )
+}
 
 export default function DocumentTable({ project }: { project: Project }) {
   const [params, setParams] = useSearchParams()
   const query = readQuery(params)
   // Cursors of the pages shown so far. cursors[i] loads page i; the first is null.
   const [cursors, setCursors] = useState<(string | null)[]>([null])
-  // Remounts the filters so their search box empties on "Clear filters".
-  const [clearCount, setClearCount] = useState(0)
+  // The grid's own copy, so a filter being edited (no value yet) stays in the panel.
+  const [filterModel, setFilterModel] = useState(() => toFilterModel(query))
   const [toDelete, setToDelete] = useState<DocumentItem | null>(null)
   const uploads = useUploads(project.id)
 
@@ -99,81 +168,49 @@ export default function DocumentTable({ project }: { project: Project }) {
     setCursors([null])
   }
 
+  function changeFilter(model: GridFilterModel) {
+    setFilterModel(model)
+    const filters = fromFilterModel(model)
+    if (!sameFilters(filters, query)) update(filters)
+  }
+
   function clearFilters() {
-    setClearCount((n) => n + 1)
-    update({ q: '', status: [], from: '', to: '' })
+    setFilterModel({ items: [] })
+    update(NO_FILTERS)
   }
 
-  function sortBy(field: SortField) {
+  const columns = useMemo(() => documentColumns(canDelete, setToDelete), [canDelete])
+  // Memoized: a new array on every render looks like a sort change to the grid.
+  const sortModel = useMemo<GridSortModel>(
+    () => [{ field: query.sort, sort: query.order }],
+    [query.sort, query.order],
+  )
+
+  function changeSort(model: GridSortModel) {
+    const next = model[0]
+    if (!next?.sort) return
+    const field = next.field as SortField
     update(
-      query.sort === field
-        ? { order: query.order === 'asc' ? 'desc' : 'asc' }
-        : { sort: field, order: DEFAULT_ORDER[field] },
-    )
-  }
-
-  function header(field: SortField, label: string) {
-    const active = query.sort === field
-    return (
-      <TableSortLabel
-        active={active}
-        direction={active ? query.order : DEFAULT_ORDER[field]}
-        onClick={() => sortBy(field)}
-      >
-        {label}
-      </TableSortLabel>
+      field === query.sort ? { order: next.sort } : { sort: field, order: DEFAULT_ORDER[field] },
     )
   }
 
   const items = documents.data?.items ?? []
   const nextCursor = documents.data?.next_cursor ?? null
 
-  function body() {
-    if (documents.isPending) {
-      return Array.from({ length: 5 }, (_, i) => (
-        <TableRow key={i}>
-          <TableCell colSpan={6}>
-            <Skeleton variant="text" />
-          </TableCell>
-        </TableRow>
-      ))
-    }
-    return items.map((doc) => {
-      const v = doc.latest_version
-      return (
-        <TableRow key={doc.id} hover>
-          <TableCell sx={TEXT_CELL}>{doc.title}</TableCell>
-          <TableCell sx={TEXT_CELL}>{v.original_filename}</TableCell>
-          <TableCell>
-            <Tooltip title={v.rejection?.message ?? ''}>
-              <Chip size="small" label={STATUS_LABELS[v.status]} color={STATUS_COLORS[v.status]} />
-            </Tooltip>
-          </TableCell>
-          <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-            {formatSize(v.size_bytes)}
-          </TableCell>
-          <TableCell sx={{ whiteSpace: 'nowrap' }}>
-            {new Date(doc.created_at).toLocaleString()}
-          </TableCell>
-          <TableCell align="right" sx={{ whiteSpace: 'nowrap', width: 56 }}>
-            {canDelete && (
-              <IconButton aria-label={`Delete ${doc.title}`} onClick={() => setToDelete(doc)}>
-                <DeleteIcon />
-              </IconButton>
-            )}
-          </TableCell>
-        </TableRow>
-      )
-    })
+  function changePage(model: GridPaginationModel) {
+    if (model.pageSize !== query.limit) update({ limit: model.pageSize })
+    else if (model.page > page && nextCursor) setCursors((c) => [...c, nextCursor])
+    else if (model.page < page) setCursors((c) => c.slice(0, model.page + 1))
   }
 
-  const showEmpty = documents.isSuccess && items.length === 0
   return (
     <Stack spacing={2} sx={{ mt: 3 }}>
-      <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ justifyContent: 'space-between' }}>
-        <DocumentFilters key={clearCount} query={query} onChange={update} onClear={clearFilters} />
-        {canUpload && <UploadButton onFiles={uploads.add} />}
-      </Stack>
+      {canUpload && (
+        <Stack direction="row" sx={{ justifyContent: 'flex-end' }}>
+          <UploadButton onFiles={uploads.add} />
+        </Stack>
+      )}
       <UploadList items={uploads.items} onRetry={uploads.retry} onDismiss={uploads.dismiss} />
       {documents.isError ? (
         <Alert
@@ -187,51 +224,39 @@ export default function DocumentTable({ project }: { project: Project }) {
           The documents could not be loaded.
         </Alert>
       ) : (
-        <TableContainer>
-          <Table size="small" aria-label="Documents" aria-busy={documents.isPending}>
-            <TableHead>
-              <TableRow>
-                <TableCell>{header('title', 'Title')}</TableCell>
-                <TableCell>File name</TableCell>
-                <TableCell>Status</TableCell>
-                <TableCell align="right">{header('size', 'Size')}</TableCell>
-                <TableCell>{header('uploaded_at', 'Uploaded')}</TableCell>
-                <TableCell align="right">Actions</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>{body()}</TableBody>
-          </Table>
-          {showEmpty && (
-            <Stack spacing={1} sx={{ alignItems: 'center', py: 4 }}>
-              {filtered ? (
-                <>
-                  <Typography>No documents match these filters</Typography>
-                  <Button onClick={clearFilters}>Clear filters</Button>
-                </>
-              ) : (
-                <>
-                  <Typography>No documents yet</Typography>
-                  {canUpload && <UploadButton onFiles={uploads.add} />}
-                </>
-              )}
-            </Stack>
-          )}
-        </TableContainer>
-      )}
-      {!documents.isError && (
-        <TablePagination
-          component="div"
-          count={-1}
-          page={page}
-          rowsPerPage={query.limit}
-          rowsPerPageOptions={PAGE_SIZES}
-          onPageChange={(_, next) => {
-            if (next > page && nextCursor) setCursors((c) => [...c, nextCursor])
-            else if (next < page) setCursors((c) => c.slice(0, next + 1))
+        <DataGrid
+          aria-label="Documents"
+          rows={items}
+          columns={columns}
+          loading={documents.isPending}
+          getRowHeight={() => 'auto'}
+          density="compact"
+          disableRowSelectionOnClick
+          disableColumnSelector
+          sortingMode="server"
+          sortModel={sortModel}
+          onSortModelChange={changeSort}
+          filterMode="server"
+          filterModel={filterModel}
+          onFilterModelChange={changeFilter}
+          filterDebounceMs={SEARCH_DEBOUNCE_MS}
+          paginationMode="server"
+          rowCount={-1}
+          paginationMeta={{ hasNextPage: Boolean(nextCursor) }}
+          paginationModel={{ page, pageSize: query.limit }}
+          onPaginationModelChange={changePage}
+          pageSizeOptions={PAGE_SIZES}
+          localeText={{ paginationDisplayedRows: ({ from, to }) => `${from}–${to}` }}
+          slots={{ noRowsOverlay: NoRows }}
+          slotProps={{
+            loadingOverlay: { variant: 'skeleton', noRowsVariant: 'skeleton' },
+            noRowsOverlay: {
+              filtered,
+              onClear: clearFilters,
+              onFiles: canUpload ? uploads.add : undefined,
+            },
           }}
-          onRowsPerPageChange={(event) => update({ limit: Number(event.target.value) })}
-          slotProps={{ actions: { nextButton: { disabled: !nextCursor } } }}
-          labelDisplayedRows={({ from, to }) => `${from}–${to}`}
+          sx={{ '--DataGrid-overlayHeight': '160px' }}
         />
       )}
       <DeleteDocumentDialog
