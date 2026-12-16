@@ -121,6 +121,7 @@ def env(sessions: sessionmaker[Session]) -> Env:
             content_type="application/pdf",
             size_bytes=1,
             sha256=hashlib.sha256(b"x").hexdigest(),
+            status="ready",
         )
         schema_version = ExtractionSchemaVersion(
             workspace_id=workspace.id, schema_id=schema.id, version_number=1, definition={}
@@ -671,6 +672,7 @@ def test_api_conflict_when_key_is_reused_for_another_request(
             content_type="application/pdf",
             size_bytes=1,
             sha256=hashlib.sha256(b"y").hexdigest(),
+            status="ready",
         )
         session.add(other_version)
         session.flush()

@@ -139,11 +139,84 @@ API with a message that names the setting.
 | `S3_BUCKET` | yes | The private bucket that holds PDFs. |
 | `S3_ACCESS_KEY_ID` | yes | Object storage credentials. |
 | `S3_SECRET_ACCESS_KEY` | yes | Object storage credentials. |
+| `UPLOAD_MAX_BYTES` | no | Largest accepted PDF. Default 52428800 (50 MiB). |
+| `UPLOAD_URL_EXPIRY_SECONDS` | no | How long an upload URL, and the upload itself, stays valid. Default 900. |
+| `SCANNER_BACKEND` | no | `clamav` (default) or `disabled`. `disabled` is refused when `ENVIRONMENT=production`. |
+| `CLAMD_HOST` / `CLAMD_PORT` | no | ClamAV daemon. Default `localhost:3310`. |
+| `CLAMD_TIMEOUT_SECONDS` | no | Default 30. |
 | `CORS_ALLOWED_ORIGINS` | no | JSON list of browser origins. Default `["http://localhost:5173"]`. |
 | `TEST_DATABASE_URL` | tests only | A disposable database. The test suite drops and recreates its schema. |
 
 The web app needs no configuration for local development. See
 [`frontend/.env.example`](frontend/.env.example) for the optional settings.
+
+## PDF uploads
+
+Originals are stored in a **private** S3-compatible bucket; PostgreSQL keeps
+only metadata (`document_versions`). The bucket has no public policy. Browsers
+never see a permanent URL: they get a short-lived presigned URL.
+
+**Flow**
+
+1. `POST /api/document-versions` with `{workspace_id, user_id, filename, size_bytes, content_type, document_id?}`
+   creates a `pending_upload` version and returns `201` with `upload_url`
+   (HTTP `PUT`, send the returned `upload_headers`) and `complete_url`.
+   Omit `document_id` for a new document, or pass one to add a version.
+2. The client `PUT`s the file to `upload_url`. The URL is signed for one
+   server-generated key, `application/pdf` and the exact declared size.
+3. `POST /api/document-versions/{id}/complete` with `{workspace_id, user_id}`
+   reads the stored file and runs every check. `200` means the version is
+   `ready`; anything else means it was **not** ingested.
+4. `GET /api/document-versions/{id}/download?workspace_id=&user_id=` returns a
+   five-minute (at most) presigned URL for a `ready` version.
+
+Extraction runs can only be created for `ready` versions (`404` otherwise).
+
+**Checks** (in order): size against `UPLOAD_MAX_BYTES` and the declared size;
+the file starts with `%PDF-` and parses (the filename and declared type are
+never trusted); not encrypted; then the malware scan. The SHA-256 is computed
+from the stored bytes. Object keys are
+`workspaces/{workspace_id}/documents/{document_id}/{version_id}.pdf`: the
+uploaded filename is kept only as display metadata.
+
+**Errors** use `{"detail": {"code", "message"}}`:
+
+| Status | `code` | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_filename`, `empty_file` | Bad request. |
+| 403 | `forbidden` | User is not a workspace member with a role that allows it. Upload needs `owner`, `admin` or `reviewer`; download also allows `viewer`. |
+| 404 | `not_found` | Unknown version, or it belongs to another workspace. |
+| 409 | `file_missing` | Completed before the file was uploaded. Stays pending; upload, then retry. |
+| 409 | `not_ready` | Download of a version that is not `ready`. |
+| 410 | `upload_expired` | The upload window passed. Start again. |
+| 413 | `file_too_large` | Over the limit (at initiation). |
+| 415 | `unsupported_media_type` | Declared type is not `application/pdf`. |
+| 422 | `file_too_large`, `size_mismatch`, `not_a_pdf`, `malformed_pdf`, `encrypted_pdf_unsupported`, `malware_detected` | The file was rejected and its bytes deleted. The version is `rejected`; this is final. |
+| 503 | `storage_unavailable`, `scanner_unavailable` | Could not decide. The version stays `pending_upload`; call complete again. |
+
+**Failure handling.** An unreachable scanner or storage is never treated as a
+pass. Definite failures mark the version `rejected` and delete the object (a
+failed delete is logged; the object stays private and unreferenced). Versions
+that are never completed become `expired` and their objects are deleted by a
+Celery beat task every five minutes. Completion is idempotent. If presigning
+fails at initiation, the pending row is rolled back.
+
+**Scanner: ClamAV.** The API streams the file to `clamd` (`INSTREAM`), so
+nothing is written to disk. `docker compose` starts a `clamav` service; its
+first start downloads signatures and takes a minute or two. Local `.env.example`
+sets `SCANNER_BACKEND=disabled` so `make dev` works immediately; set it to
+`clamav` to scan locally. Production must use `clamav` (or a replacement behind
+the `Scanner` interface in `app/uploads/scanner.py`).
+
+**Storage: S3 API via `boto3`** (RustFS locally). Upload URLs are signed with
+`Content-Length`, so storage rejects bodies of another size; the API re-checks
+the stored size anyway. Use a bucket with block-public-access enabled.
+
+**Scope.** Encrypted PDFs are rejected, never decrypted. `user_id` is explicit
+(like `workspace_id` for runs) until authentication (DVB-39); the membership
+check is already enforced. Files are read fully into memory for validation and
+scanning, bounded by `UPLOAD_MAX_BYTES`. Audit events record initiation,
+release, rejection, expiry and download.
 
 ## Background jobs
 
@@ -306,7 +379,7 @@ Every table except `users` belongs to a workspace.
 | `users` | People. Email is unique, ignoring case. `auth_subject` will hold the authentication provider's ID. |
 | `workspace_memberships` | A user's role in a workspace: `owner`, `admin`, `reviewer` or `viewer`. |
 | `documents` | A logical document. |
-| `document_versions` | One uploaded file: its object storage key, size, SHA-256 and content type. |
+| `document_versions` | One uploaded file: its object storage key, size, SHA-256 and content type, plus its upload `status` (`pending_upload`, `ready`, `rejected`, `expired`). See [PDF uploads](#pdf-uploads). |
 | `extraction_schemas` | A named set of fields to extract. |
 | `extraction_schema_versions` | An immutable snapshot of a schema's field definitions, as JSON. |
 | `extraction_runs` | One extraction of a document version with a schema version. Status is `queued`, `processing`, `ready_for_review`, `failed` or `canceled`, plus job bookkeeping (lease, retry time, safe error code and message). |
@@ -355,4 +428,4 @@ These choices are left to later work:
   configuration from environment variables.
 - **Object storage.** Production can use any S3-compatible service. Locally
   this uses RustFS, because MinIO's container images are no longer published
-  on Docker Hub. Upload and download code comes in DVB-36.
+  on Docker Hub.

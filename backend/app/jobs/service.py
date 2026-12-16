@@ -163,6 +163,8 @@ def create_run(
             select(DocumentVersion.id).where(
                 DocumentVersion.id == document_version_id,
                 DocumentVersion.workspace_id == workspace_id,
+                # Only versions that passed every upload check may be processed.
+                DocumentVersion.status == "ready",
             )
         )
         has_schema = session.scalar(

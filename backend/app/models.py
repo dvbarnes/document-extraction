@@ -144,6 +144,13 @@ class Document(Base):
     __table_args__ = (UniqueConstraint("workspace_id", "id"),)
 
 
+# Upload lifecycle of a document version. Only ``ready`` versions may be processed.
+#   pending_upload -> ready      all checks passed
+#   pending_upload -> rejected   invalid, oversized, encrypted or infected file
+#   pending_upload -> expired    never completed; cleaned up by the sweep
+VERSION_STATUSES = ("pending_upload", "ready", "rejected", "expired")
+
+
 class DocumentVersion(Base):
     """One uploaded file for a document. The bytes live in object storage."""
 
@@ -156,8 +163,14 @@ class DocumentVersion(Base):
     object_key: Mapped[str] = mapped_column(String(1024), unique=True)
     original_filename: Mapped[str] = mapped_column(String(500))
     content_type: Mapped[str] = mapped_column(String(255))
+    # Declared by the client at initiation, replaced by the measured size on completion.
     size_bytes: Mapped[int] = mapped_column(BigInteger)
-    sha256: Mapped[str] = mapped_column(String(64))
+    # Null until the upload is completed and the bytes have been hashed.
+    sha256: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(20), server_default="pending_upload")
+    # Safe, user-facing reason when ``status`` is ``rejected``.
+    rejection_code: Mapped[str | None] = mapped_column(String(50))
+    upload_expires_at: Mapped[datetime | None]
     uploaded_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = _created_at()
 
@@ -170,6 +183,8 @@ class DocumentVersion(Base):
         CheckConstraint("version_number >= 1", name="version_number_positive"),
         CheckConstraint("size_bytes >= 0", name="size_bytes_nonnegative"),
         CheckConstraint("sha256 ~ '^[0-9a-f]{64}$'", name="sha256_format"),
+        CheckConstraint(_in_values("status", VERSION_STATUSES), name="status_valid"),
+        CheckConstraint("status <> 'ready' OR sha256 IS NOT NULL", name="ready_has_sha256"),
     )
 
 
