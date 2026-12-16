@@ -65,11 +65,12 @@ export default function ProjectPage() {
                 </Typography>
               )}
             </Box>
-            {project.data.role !== 'viewer' && (
-              <Box sx={{ flexShrink: 0 }}>
-                <UploadButton onFiles={uploads.add} />
-              </Box>
-            )}
+            <Stack direction="row" spacing={1} sx={{ flexShrink: 0, alignItems: 'flex-start' }}>
+              <Button component={Link} to={`/projects/${project.data.id}/schemas`} variant="outlined">
+                Schemas
+              </Button>
+              {project.data.role !== 'viewer' && <UploadButton onFiles={uploads.add} />}
+            </Stack>
           </Stack>
           <DocumentTable project={project.data} uploads={uploads} />
         </>
