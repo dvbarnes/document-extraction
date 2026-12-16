@@ -1,8 +1,11 @@
+import DeleteIcon from '@mui/icons-material/Delete'
+import EditIcon from '@mui/icons-material/Edit'
 import {
   Alert,
   Box,
   Button,
   Container,
+  IconButton,
   List,
   ListItem,
   ListItemButton,
@@ -10,12 +13,15 @@ import {
   Skeleton,
   Snackbar,
   Stack,
+  Tooltip,
   Typography,
 } from '@mui/material'
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import type { Project } from './api'
 import CreateProjectDialog from './CreateProjectDialog'
+import DeleteProjectDialog from './DeleteProjectDialog'
+import EditProjectDialog from './EditProjectDialog'
 import { useProjects } from './queries'
 
 export default function ProjectsPage() {
@@ -23,6 +29,13 @@ export default function ProjectsPage() {
   const projects = useProjects()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [created, setCreated] = useState<Project | null>(null)
+  // Set by the project page after a successful delete.
+  const location = useLocation()
+  const deletedName = (location.state as { deletedProjectName?: string } | null)?.deletedProjectName
+  const [deletedNotice, setDeletedNotice] = useState(deletedName !== undefined)
+  const [toDelete, setToDelete] = useState<Project | null>(null)
+  const [toEdit, setToEdit] = useState<Project | null>(null)
+  const [savedNotice, setSavedNotice] = useState(false)
   const items = projects.data?.pages.flatMap((page) => page.items) ?? []
 
   return (
@@ -74,7 +87,38 @@ export default function ProjectsPage() {
         <>
           <List aria-label="Projects" disablePadding>
             {items.map((project) => (
-              <ListItem key={project.id} disablePadding divider>
+              <ListItem
+                key={project.id}
+                disablePadding
+                divider
+                secondaryAction={
+                  <Stack direction="row" spacing={0.5}>
+                    {(project.role === 'owner' || project.role === 'admin') && (
+                      <Tooltip title="Edit project">
+                        <IconButton
+                          color="primary"
+                          aria-label={`Edit ${project.name}`}
+                          onClick={() => setToEdit(project)}
+                        >
+                          <EditIcon />
+                        </IconButton>
+                      </Tooltip>
+                    )}
+                    {project.role === 'owner' && (
+                      <Tooltip title="Delete project">
+                        <IconButton
+                          edge="end"
+                          color="error"
+                          aria-label={`Delete ${project.name}`}
+                          onClick={() => setToDelete(project)}
+                        >
+                          <DeleteIcon />
+                        </IconButton>
+                      </Tooltip>
+                    )}
+                  </Stack>
+                }
+              >
                 <ListItemButton component={Link} to={`/projects/${project.id}`}>
                   <ListItemText
                     primary={project.name}
@@ -128,6 +172,46 @@ export default function ProjectsPage() {
             Open
           </Button>
         }
+      />
+      {toEdit && (
+        <EditProjectDialog
+          key={toEdit.id}
+          project={toEdit}
+          open
+          onClose={() => setToEdit(null)}
+          onSaved={() => {
+            setToEdit(null)
+            setSavedNotice(true)
+          }}
+        />
+      )}
+      <Snackbar
+        open={savedNotice}
+        autoHideDuration={6000}
+        onClose={(_, reason) => reason !== 'clickaway' && setSavedNotice(false)}
+        message="Project saved"
+      />
+      {toDelete && (
+        <DeleteProjectDialog
+          project={toDelete}
+          open
+          onClose={() => setToDelete(null)}
+          onDeleted={() => {
+            setToDelete(null)
+            setDeletedNotice(true)
+          }}
+        />
+      )}
+      <Snackbar
+        open={deletedNotice}
+        autoHideDuration={6000}
+        onClose={(_, reason) => {
+          if (reason === 'clickaway') return
+          setDeletedNotice(false)
+          // Clear the state so a reload doesn't show the notice again.
+          void navigate('.', { replace: true, state: null })
+        }}
+        message="Project deleted"
       />
     </Container>
   )

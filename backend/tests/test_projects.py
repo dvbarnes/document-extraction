@@ -225,11 +225,264 @@ def test_failed_membership_insert_leaves_no_workspace(
 
 @pytest.mark.parametrize(
     ("method", "path"),
-    [("get", "/api/projects"), ("post", "/api/projects"), ("get", f"/api/projects/{uuid.uuid4()}")],
+    [
+        ("get", "/api/projects"),
+        ("post", "/api/projects"),
+        ("get", f"/api/projects/{uuid.uuid4()}"),
+        ("delete", f"/api/projects/{uuid.uuid4()}"),
+        ("patch", f"/api/projects/{uuid.uuid4()}"),
+    ],
 )
 def test_unauthenticated_requests_get_401(
     sessions: sessionmaker[Session], method: str, path: str
 ) -> None:
     client = make_client(sessions, None)
-    response = client.request(method, path, json={"name": "x"} if method == "post" else None)
+    body = {"name": "x"} if method in ("post", "patch") else None
+    response = client.request(method, path, json=body)
     assert response.status_code == 401
+
+
+# --- Delete -----------------------------------------------------------------
+
+
+def test_owner_deletes_project(client_a: TestClient, sessions: sessionmaker[Session]) -> None:
+    created = client_a.post("/api/projects", json={"name": "Doomed"}).json()
+
+    response = client_a.delete(f"/api/projects/{created['id']}")
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert client_a.get("/api/projects").json()["items"] == []
+    assert client_a.get(f"/api/projects/{created['id']}").json() == NOT_FOUND
+    with sessions() as session:
+        workspace = session.get(Workspace, uuid.UUID(created["id"]))
+        assert workspace is not None  # soft delete: the row is kept
+        assert workspace.deleted_at is not None
+        actions = session.scalars(
+            select(AuditEvent.action)
+            .where(AuditEvent.workspace_id == workspace.id)
+            .order_by(AuditEvent.occurred_at)
+        ).all()
+        assert actions == ["workspace.created", "workspace.deleted"]
+
+
+def test_deleting_twice_is_404(client_a: TestClient) -> None:
+    created = client_a.post("/api/projects", json={"name": "Once"}).json()
+    assert client_a.delete(f"/api/projects/{created['id']}").status_code == 204
+    second = client_a.delete(f"/api/projects/{created['id']}")
+    assert second.status_code == 404
+    assert second.json() == NOT_FOUND
+
+
+def test_non_member_cannot_delete_and_learns_nothing(
+    client_a: TestClient, world: World, sessions: sessionmaker[Session]
+) -> None:
+    response = client_a.delete(f"/api/projects/{world.ws_b}")
+    assert response.status_code == 404
+    assert response.json() == NOT_FOUND
+    with sessions() as session:
+        workspace = session.get(Workspace, world.ws_b)
+        assert workspace is not None and workspace.deleted_at is None
+
+
+@pytest.mark.parametrize("role", ["admin", "reviewer", "viewer"])
+def test_only_owner_can_delete(
+    client_a: TestClient, world: World, sessions: sessionmaker[Session], role: str
+) -> None:
+    with sessions() as session, session.begin():
+        session.add(WorkspaceMembership(workspace_id=world.ws_b, user_id=world.a, role=role))
+
+    response = client_a.delete(f"/api/projects/{world.ws_b}")
+
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "forbidden"
+    with sessions() as session:
+        workspace = session.get(Workspace, world.ws_b)
+        assert workspace is not None and workspace.deleted_at is None
+
+
+@pytest.mark.parametrize("project_id", [str(uuid.uuid4()), "not-a-uuid"])
+def test_delete_missing_or_malformed_is_404(client_a: TestClient, project_id: str) -> None:
+    response = client_a.delete(f"/api/projects/{project_id}")
+    assert response.status_code == 404
+    assert response.json() == NOT_FOUND
+
+
+def test_deleted_project_hidden_from_other_members(
+    client_b: TestClient, world: World, sessions: sessionmaker[Session]
+) -> None:
+    with sessions() as session, session.begin():
+        session.add(WorkspaceMembership(workspace_id=world.ws_b, user_id=world.a, role="viewer"))
+    client_a = make_client(sessions, world.a)
+    assert [p["name"] for p in client_a.get("/api/projects").json()["items"]] == ["B's"]
+
+    assert client_b.delete(f"/api/projects/{world.ws_b}").status_code == 204
+
+    assert client_a.get("/api/projects").json()["items"] == []
+    assert client_a.get(f"/api/projects/{world.ws_b}").status_code == 404
+
+
+def test_failed_audit_insert_leaves_project_undeleted(
+    client_a: TestClient, world: World, sessions: sessionmaker[Session]
+) -> None:
+    created = client_a.post("/api/projects", json={"name": "Sturdy"}).json()
+
+    def fail(*_: object, **__: object) -> None:
+        raise RuntimeError("boom")
+
+    event.listen(AuditEvent, "before_insert", fail)
+    try:
+        with sessions() as session, pytest.raises(RuntimeError):
+            service.delete_project(session, world.a, uuid.UUID(created["id"]))
+    finally:
+        event.remove(AuditEvent, "before_insert", fail)
+    with sessions() as session:
+        workspace = session.get(Workspace, uuid.UUID(created["id"]))
+        assert workspace is not None and workspace.deleted_at is None
+
+
+# --- Edit -------------------------------------------------------------------
+
+
+def audit_details(sessions: sessionmaker[Session], workspace_id: uuid.UUID) -> list[object]:
+    with sessions() as session:
+        return list(
+            session.scalars(
+                select(AuditEvent.details)
+                .where(
+                    AuditEvent.workspace_id == workspace_id,
+                    AuditEvent.action == "workspace.updated",
+                )
+                .order_by(AuditEvent.occurred_at)
+            ).all()
+        )
+
+
+def test_owner_edits_name_and_description(
+    client_a: TestClient, sessions: sessionmaker[Session]
+) -> None:
+    created = client_a.post("/api/projects", json={"name": "Old", "description": "Before"}).json()
+
+    response = client_a.patch(
+        f"/api/projects/{created['id']}", json={"name": "  New  ", "description": " After "}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["name"], body["description"], body["role"]) == ("New", "After", "owner")
+    assert body["updated_at"] >= created["updated_at"]
+    assert client_a.get(f"/api/projects/{created['id']}").json()["name"] == "New"
+    assert audit_details(sessions, uuid.UUID(created["id"])) == [
+        {"changed": ["name", "description"]}
+    ]
+
+
+def test_partial_edit_leaves_other_field_alone(client_a: TestClient) -> None:
+    created = client_a.post("/api/projects", json={"name": "Keep", "description": "Me"}).json()
+
+    renamed = client_a.patch(f"/api/projects/{created['id']}", json={"name": "Renamed"}).json()
+    assert (renamed["name"], renamed["description"]) == ("Renamed", "Me")
+
+    redescribed = client_a.patch(
+        f"/api/projects/{created['id']}", json={"description": "New text"}
+    ).json()
+    assert (redescribed["name"], redescribed["description"]) == ("Renamed", "New text")
+
+
+@pytest.mark.parametrize("description", ["", "   ", None])
+def test_edit_can_clear_description(client_a: TestClient, description: str | None) -> None:
+    created = client_a.post("/api/projects", json={"name": "P", "description": "Text"}).json()
+    response = client_a.patch(f"/api/projects/{created['id']}", json={"description": description})
+    assert response.json()["description"] is None
+
+
+def test_unchanged_edit_writes_no_audit_event(
+    client_a: TestClient, sessions: sessionmaker[Session]
+) -> None:
+    created = client_a.post("/api/projects", json={"name": "Same", "description": "Same"}).json()
+    response = client_a.patch(
+        f"/api/projects/{created['id']}", json={"name": "Same", "description": "Same"}
+    )
+    assert response.status_code == 200
+    assert client_a.patch(f"/api/projects/{created['id']}", json={}).status_code == 200
+    assert audit_details(sessions, uuid.UUID(created["id"])) == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"name": ""},
+        {"name": "   "},
+        {"name": None},
+        {"name": "x" * 201},
+        {"description": "x" * 1001},
+    ],
+)
+def test_edit_validation(client_a: TestClient, payload: dict[str, object]) -> None:
+    created = client_a.post("/api/projects", json={"name": "Valid"}).json()
+    response = client_a.patch(f"/api/projects/{created['id']}", json=payload)
+    assert response.status_code == 422
+    assert client_a.get(f"/api/projects/{created['id']}").json()["name"] == "Valid"
+
+
+def test_admin_can_edit(
+    client_a: TestClient, world: World, sessions: sessionmaker[Session]
+) -> None:
+    with sessions() as session, session.begin():
+        session.add(WorkspaceMembership(workspace_id=world.ws_b, user_id=world.a, role="admin"))
+    response = client_a.patch(f"/api/projects/{world.ws_b}", json={"name": "Admin edit"})
+    assert response.status_code == 200
+    assert (response.json()["name"], response.json()["role"]) == ("Admin edit", "admin")
+
+
+@pytest.mark.parametrize("role", ["reviewer", "viewer"])
+def test_reviewers_and_viewers_cannot_edit(
+    client_a: TestClient, world: World, sessions: sessionmaker[Session], role: str
+) -> None:
+    with sessions() as session, session.begin():
+        session.add(WorkspaceMembership(workspace_id=world.ws_b, user_id=world.a, role=role))
+    response = client_a.patch(f"/api/projects/{world.ws_b}", json={"name": "Nope"})
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "forbidden"
+    with sessions() as session:
+        workspace = session.get(Workspace, world.ws_b)
+        assert workspace is not None and workspace.name == "B's"
+
+
+def test_non_member_edit_is_404(client_a: TestClient, world: World) -> None:
+    response = client_a.patch(f"/api/projects/{world.ws_b}", json={"name": "Nope"})
+    assert response.status_code == 404
+    assert response.json() == NOT_FOUND
+
+
+@pytest.mark.parametrize("project_id", [str(uuid.uuid4()), "not-a-uuid"])
+def test_edit_missing_or_malformed_is_404(client_a: TestClient, project_id: str) -> None:
+    response = client_a.patch(f"/api/projects/{project_id}", json={"name": "Nope"})
+    assert response.status_code == 404
+    assert response.json() == NOT_FOUND
+
+
+def test_deleted_project_cannot_be_edited(client_a: TestClient) -> None:
+    created = client_a.post("/api/projects", json={"name": "Gone"}).json()
+    client_a.delete(f"/api/projects/{created['id']}")
+    response = client_a.patch(f"/api/projects/{created['id']}", json={"name": "Back"})
+    assert response.status_code == 404
+
+
+def test_failed_audit_insert_leaves_project_unchanged(
+    client_a: TestClient, world: World, sessions: sessionmaker[Session]
+) -> None:
+    created = client_a.post("/api/projects", json={"name": "Original"}).json()
+
+    def fail(*_: object, **__: object) -> None:
+        raise RuntimeError("boom")
+
+    event.listen(AuditEvent, "before_insert", fail)
+    try:
+        with sessions() as session, pytest.raises(RuntimeError):
+            service.update_project(session, world.a, uuid.UUID(created["id"]), name="Changed")
+    finally:
+        event.remove(AuditEvent, "before_insert", fail)
+    with sessions() as session:
+        workspace = session.get(Workspace, uuid.UUID(created["id"]))
+        assert workspace is not None and workspace.name == "Original"

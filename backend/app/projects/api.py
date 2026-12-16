@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, StringConstraints, field_validator
 from sqlalchemy.orm import Session
 
@@ -44,11 +44,34 @@ class ProjectList(BaseModel):
     next_cursor: str | None
 
 
+ProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+ProjectDescription = Annotated[
+    str | None, StringConstraints(strip_whitespace=True, max_length=1000)
+]
+
+
 class CreateProjectRequest(BaseModel):
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-    description: Annotated[
-        str | None, StringConstraints(strip_whitespace=True, max_length=1000)
-    ] = None
+    name: ProjectName
+    description: ProjectDescription = None
+
+    @field_validator("description")
+    @classmethod
+    def empty_description_is_none(cls, value: str | None) -> str | None:
+        return value or None
+
+
+class UpdateProjectRequest(BaseModel):
+    """Send only the fields to change. A null or empty description clears it."""
+
+    name: ProjectName | None = None
+    description: ProjectDescription = None
+
+    @field_validator("name")
+    @classmethod
+    def name_cannot_be_null(cls, value: str | None) -> str | None:
+        if value is None:
+            raise ValueError("name cannot be null")
+        return value
 
     @field_validator("description")
     @classmethod
@@ -93,3 +116,64 @@ def get_project(project_id: str, user_id: CurrentUser, session: DbSession) -> Pr
     if row is None:
         raise NOT_FOUND
     return ProjectView(**vars(row))
+
+
+FORBIDDEN_RESPONSES: dict[int | str, dict[str, Any]] = {
+    **UNAUTHENTICATED,
+    status.HTTP_403_FORBIDDEN: {"description": "Caller's role does not allow this"},
+    status.HTTP_404_NOT_FOUND: {"description": "Missing, deleted, or not a member"},
+}
+
+
+@router.patch("/{project_id}", responses=FORBIDDEN_RESPONSES)
+def update_project(
+    project_id: str, body: UpdateProjectRequest, user_id: CurrentUser, session: DbSession
+) -> ProjectView:
+    """Rename a project or change its description. Owners and admins only."""
+    try:
+        parsed = uuid.UUID(project_id)
+    except ValueError:
+        raise NOT_FOUND from None
+    fields = body.model_fields_set
+    try:
+        row = service.update_project(
+            session,
+            user_id,
+            parsed,
+            name=body.name if "name" in fields else service.UNSET,
+            description=body.description if "description" in fields else service.UNSET,
+        )
+    except service.ProjectNotFoundError:
+        raise NOT_FOUND from None
+    except service.ProjectForbiddenError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "forbidden", "message": "Only owners and admins can edit a project."},
+        ) from None
+    return ProjectView(**vars(row))
+
+
+@router.delete(
+    "/{project_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        **UNAUTHENTICATED,
+        status.HTTP_403_FORBIDDEN: {"description": "Caller is a member but not the owner"},
+        status.HTTP_404_NOT_FOUND: {"description": "Missing, already deleted, or not a member"},
+    },
+)
+def delete_project(project_id: str, user_id: CurrentUser, session: DbSession) -> Response:
+    """Delete a project. Only its owner can. The project's records are kept."""
+    try:
+        parsed = uuid.UUID(project_id)
+    except ValueError:
+        raise NOT_FOUND from None
+    result = service.delete_project(session, user_id, parsed)
+    if result is service.DeleteResult.NOT_FOUND:
+        raise NOT_FOUND
+    if result is service.DeleteResult.FORBIDDEN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "forbidden", "message": "Only the project owner can delete it."},
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

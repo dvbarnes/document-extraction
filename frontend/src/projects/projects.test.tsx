@@ -76,6 +76,20 @@ describe('create project dialog', () => {
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
   })
 
+  it('limits field length and shows a character count', async () => {
+    mockApi(() => json(200, emptyList))
+    renderApp('/projects')
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Create project' }))[0])
+    const name = screen.getByLabelText(/Name/)
+    const description = screen.getByLabelText(/Description/)
+    expect(name).toHaveAttribute('maxlength', '200')
+    expect(description).toHaveAttribute('maxlength', '1000')
+    expect(screen.getByText('0/200')).toBeInTheDocument()
+    await userEvent.type(name, 'Acme')
+    expect(screen.getByText('4/200')).toBeInTheDocument()
+    expect(screen.getByText('0/1000')).toBeInTheDocument()
+  })
+
   it('disables controls while saving, then shows the snackbar with Open', async () => {
     const created = project(9, 'desc')
     let release: (r: Response) => void = () => {}
@@ -155,5 +169,203 @@ describe('project page', () => {
     renderApp('/projects/abc')
     expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded')
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+})
+
+describe('delete project', () => {
+  it('lets the owner delete after confirming, then returns to the list', async () => {
+    const p = project(5)
+    let deleted = false
+    const fetchMock = mockApi((url, init) => {
+      if (init?.method === 'DELETE') {
+        deleted = true
+        return new Response(null, { status: 204 })
+      }
+      if (url.pathname === `/api/projects/${p.id}`) return json(200, p)
+      return json(200, { items: deleted ? [] : [p], next_cursor: null })
+    })
+    renderApp(`/projects/${p.id}`)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete project' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete project?' })
+    expect(within(dialog).getByText(/Project 5/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    expect(await screen.findByRole('heading', { name: 'Projects' })).toBeInTheDocument()
+    expect(await screen.findByText('Project deleted')).toBeInTheDocument()
+    expect(await screen.findByText('No projects yet')).toBeInTheDocument()
+    const deleteCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'DELETE')
+    expect(String(deleteCall?.[0])).toBe(`/api/projects/${p.id}`)
+  })
+
+  it('does nothing when the owner cancels', async () => {
+    const p = project(6)
+    const fetchMock = mockApi(() => json(200, p))
+    renderApp(`/projects/${p.id}`)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete project' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false)
+  })
+
+  it('hides the delete button from members who are not the owner', async () => {
+    const p = { ...project(7), role: 'reviewer' }
+    mockApi(() => json(200, p))
+    renderApp(`/projects/${p.id}`)
+
+    expect(await screen.findByRole('heading', { name: 'Project 7' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete project' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the dialog open with an error when the delete fails', async () => {
+    const p = project(8)
+    mockApi((_, init) =>
+      init?.method === 'DELETE'
+        ? json(403, { detail: { code: 'forbidden', message: 'Only the project owner can delete it.' } })
+        : json(200, p),
+    )
+    renderApp(`/projects/${p.id}`)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete project' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+
+    const dialog = screen.getByRole('dialog', { name: 'Delete project?' })
+    expect(await within(dialog).findByText('Only the project owner can delete it.')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Delete' })).toBeEnabled()
+  })
+})
+
+describe('delete from the list', () => {
+  it('deletes a project from its row after confirming', async () => {
+    const keep = project(1)
+    const doomed = project(2)
+    let deleted = false
+    const fetchMock = mockApi((_, init) => {
+      if (init?.method === 'DELETE') {
+        deleted = true
+        return new Response(null, { status: 204 })
+      }
+      return json(200, { items: deleted ? [keep] : [keep, doomed], next_cursor: null })
+    })
+    renderApp('/projects')
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete Project 2' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete project?' })
+    expect(within(dialog).getByText(/Project 2/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    expect(await screen.findByText('Project deleted')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('Project 2')).not.toBeInTheDocument())
+    expect(screen.getByText('Project 1')).toBeInTheDocument()
+    const deleteCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'DELETE')
+    expect(String(deleteCall?.[0])).toBe(`/api/projects/${doomed.id}`)
+  })
+
+  it('shows the delete icon only on projects the user owns', async () => {
+    const owned = project(1)
+    const shared = { ...project(2), role: 'viewer' }
+    mockApi(() => json(200, { items: [owned, shared], next_cursor: null }))
+    renderApp('/projects')
+
+    expect(await screen.findByRole('button', { name: 'Delete Project 1' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete Project 2' })).not.toBeInTheDocument()
+  })
+
+  it('cancelling leaves the project in place', async () => {
+    const p = project(3)
+    const fetchMock = mockApi(() => json(200, { items: [p], next_cursor: null }))
+    renderApp('/projects')
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete Project 3' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByText('Project 3')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false)
+  })
+})
+
+describe('edit from the list', () => {
+  it('opens with the current values and saves the changes', async () => {
+    let current = project(4, 'Old description')
+    const fetchMock = mockApi(async (_, init) => {
+      if (init?.method === 'PATCH') {
+        const changes = JSON.parse(String(init.body)) as { name: string; description: string | null }
+        current = { ...current, ...changes }
+        return json(200, current)
+      }
+      return json(200, { items: [current], next_cursor: null })
+    })
+    renderApp('/projects')
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit Project 4' }))
+    const dialog = screen.getByRole('dialog', { name: 'Edit project' })
+    const name = within(dialog).getByLabelText(/Name/)
+    const description = within(dialog).getByLabelText(/Description/)
+    expect(name).toHaveValue('Project 4')
+    expect(description).toHaveValue('Old description')
+
+    await userEvent.clear(name)
+    await userEvent.type(name, '  Renamed  ')
+    await userEvent.clear(description)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText('Project saved')).toBeInTheDocument()
+    expect(await screen.findByText('Renamed')).toBeInTheDocument()
+    const patch = fetchMock.mock.calls.find(([, init]) => init?.method === 'PATCH')
+    expect(String(patch?.[0])).toBe(`/api/projects/${current.id}`)
+    expect(JSON.parse(String(patch?.[1]?.body))).toEqual({ name: 'Renamed', description: null })
+  })
+
+  it('validates on the client and keeps the dialog open', async () => {
+    const fetchMock = mockApi(() => json(200, { items: [project(5)], next_cursor: null }))
+    renderApp('/projects')
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit Project 5' }))
+    const dialog = screen.getByRole('dialog', { name: 'Edit project' })
+    await userEvent.clear(within(dialog).getByLabelText(/Name/))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    expect(await within(dialog).findByText('Name is required.')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false)
+  })
+
+  it('shows a server error and keeps what was typed', async () => {
+    mockApi((_, init) =>
+      init?.method === 'PATCH'
+        ? json(403, { detail: { code: 'forbidden', message: 'x' } })
+        : json(200, { items: [project(6)], next_cursor: null }),
+    )
+    renderApp('/projects')
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit Project 6' }))
+    const dialog = screen.getByRole('dialog', { name: 'Edit project' })
+    const name = within(dialog).getByLabelText(/Name/)
+    await userEvent.type(name, ' edited')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    expect(
+      await within(dialog).findByText('Only owners and admins can edit this project.'),
+    ).toBeInTheDocument()
+    expect(name).toHaveValue('Project 6 edited')
+  })
+
+  it('shows edit to owners and admins only, and delete to owners only', async () => {
+    const items = [
+      { ...project(1), role: 'owner' },
+      { ...project(2), role: 'admin' },
+      { ...project(3), role: 'reviewer' },
+    ]
+    mockApi(() => json(200, { items, next_cursor: null }))
+    renderApp('/projects')
+
+    expect(await screen.findByRole('button', { name: 'Edit Project 1' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete Project 1' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Edit Project 2' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete Project 2' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit Project 3' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete Project 3' })).not.toBeInTheDocument()
   })
 })

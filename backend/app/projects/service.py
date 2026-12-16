@@ -7,8 +7,9 @@ import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from enum import Enum
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -20,6 +21,27 @@ SLUG_ATTEMPTS = 5
 
 class InvalidCursorError(Exception):
     pass
+
+
+class DeleteResult(Enum):
+    DELETED = "deleted"
+    NOT_FOUND = "not_found"
+    FORBIDDEN = "forbidden"
+
+
+EDITOR_ROLES = ("owner", "admin")
+
+
+class ProjectNotFoundError(Exception):
+    pass
+
+
+class ProjectForbiddenError(Exception):
+    pass
+
+
+# Marks a field the caller did not send, so "leave unchanged" differs from null.
+UNSET: object = object()
 
 
 @dataclass(frozen=True)
@@ -77,7 +99,7 @@ def list_projects(
     statement = (
         select(Workspace, WorkspaceMembership.role)
         .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Workspace.id)
-        .where(WorkspaceMembership.user_id == user_id)
+        .where(WorkspaceMembership.user_id == user_id, Workspace.deleted_at.is_(None))
         .order_by(Workspace.created_at.desc(), Workspace.id.desc())
         .limit(limit + 1)
     )
@@ -100,9 +122,108 @@ def get_project(session: Session, user_id: uuid.UUID, project_id: uuid.UUID) -> 
     result = session.execute(
         select(Workspace, WorkspaceMembership.role)
         .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Workspace.id)
-        .where(WorkspaceMembership.user_id == user_id, Workspace.id == project_id)
+        .where(
+            WorkspaceMembership.user_id == user_id,
+            Workspace.id == project_id,
+            Workspace.deleted_at.is_(None),
+        )
     ).first()
     return _row(*result) if result else None
+
+
+def update_project(
+    session: Session,
+    user_id: uuid.UUID,
+    project_id: uuid.UUID,
+    *,
+    name: str | object = UNSET,
+    description: str | None | object = UNSET,
+) -> ProjectRow:
+    """Change a project's name and/or description. Owners and admins only.
+
+    Fields left as ``UNSET`` are not changed. The update and a
+    ``workspace.updated`` audit event naming the changed fields commit together.
+    Sending the current values changes nothing and writes no audit event.
+    """
+    with session.begin():
+        result = session.execute(
+            select(Workspace, WorkspaceMembership.role)
+            .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Workspace.id)
+            .where(
+                WorkspaceMembership.user_id == user_id,
+                Workspace.id == project_id,
+                Workspace.deleted_at.is_(None),
+            )
+            .with_for_update(of=Workspace)
+        ).first()
+        if result is None:
+            raise ProjectNotFoundError
+        workspace, role = result
+        if role not in EDITOR_ROLES:
+            raise ProjectForbiddenError
+
+        changed: list[str] = []
+        if name is not UNSET and name != workspace.name:
+            workspace.name = str(name)
+            changed.append("name")
+        if description is not UNSET and description != workspace.description:
+            workspace.description = description if isinstance(description, str) else None
+            changed.append("description")
+        if changed:
+            session.add(
+                AuditEvent(
+                    workspace_id=workspace.id,
+                    actor_user_id=user_id,
+                    action="workspace.updated",
+                    target_type="workspace",
+                    target_id=workspace.id,
+                    details={"changed": changed},
+                )
+            )
+            session.flush()
+            session.refresh(workspace)
+        return _row(workspace, role)
+
+
+def delete_project(session: Session, user_id: uuid.UUID, project_id: uuid.UUID) -> DeleteResult:
+    """Soft-delete a project. Only its owner may do this.
+
+    Marks the workspace deleted and writes a ``workspace.deleted`` audit event in
+    one transaction. The conditional update makes concurrent deletes safe: only
+    one of them succeeds and the others see ``NOT_FOUND``.
+    """
+    with session.begin():
+        role = session.scalar(
+            select(WorkspaceMembership.role)
+            .join(Workspace, Workspace.id == WorkspaceMembership.workspace_id)
+            .where(
+                WorkspaceMembership.user_id == user_id,
+                Workspace.id == project_id,
+                Workspace.deleted_at.is_(None),
+            )
+        )
+        if role is None:
+            return DeleteResult.NOT_FOUND
+        if role != "owner":
+            return DeleteResult.FORBIDDEN
+        deleted = session.execute(
+            update(Workspace)
+            .where(Workspace.id == project_id, Workspace.deleted_at.is_(None))
+            .values(deleted_at=func.now())
+            .returning(Workspace.id)
+        ).first()
+        if deleted is None:
+            return DeleteResult.NOT_FOUND
+        session.add(
+            AuditEvent(
+                workspace_id=project_id,
+                actor_user_id=user_id,
+                action="workspace.deleted",
+                target_type="workspace",
+                target_id=project_id,
+            )
+        )
+    return DeleteResult.DELETED
 
 
 def create_project(

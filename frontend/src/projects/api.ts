@@ -36,6 +36,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: { Accept: 'application/json', ...init?.headers },
   })
+  if (response.status === 204) return undefined as T
   if (response.ok) return (await response.json()) as T
 
   let code: string | null = null
@@ -71,5 +72,17 @@ export function createProject(project: NewProject): Promise<Project> {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(project),
+  })
+}
+
+export function deleteProject(id: string): Promise<void> {
+  return request(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function updateProject(id: string, changes: NewProject): Promise<Project> {
+  return request(`/api/projects/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(changes),
   })
 }
