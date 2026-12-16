@@ -369,3 +369,15 @@ describe('edit from the list', () => {
     expect(screen.queryByRole('button', { name: 'Delete Project 3' })).not.toBeInTheDocument()
   })
 })
+
+describe('long project text', () => {
+  it('keeps the full name available when it is cut off', async () => {
+    const longName = 'x'.repeat(200)
+    mockApi(() => json(200, { items: [{ ...project(1), name: longName }], next_cursor: null }))
+    renderApp('/projects')
+
+    const name = await screen.findByText(longName)
+    expect(name).toHaveAttribute('title', longName)
+    expect(screen.getByRole('button', { name: `Edit ${longName}` })).toBeInTheDocument()
+  })
+})

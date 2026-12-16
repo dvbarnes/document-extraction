@@ -87,45 +87,57 @@ export default function ProjectsPage() {
         <>
           <List aria-label="Projects" disablePadding>
             {items.map((project) => (
-              <ListItem
-                key={project.id}
-                disablePadding
-                divider
-                secondaryAction={
-                  <Stack direction="row" spacing={0.5}>
-                    {(project.role === 'owner' || project.role === 'admin') && (
-                      <Tooltip title="Edit project">
-                        <IconButton
-                          color="primary"
-                          aria-label={`Edit ${project.name}`}
-                          onClick={() => setToEdit(project)}
-                        >
-                          <EditIcon />
-                        </IconButton>
-                      </Tooltip>
-                    )}
-                    {project.role === 'owner' && (
-                      <Tooltip title="Delete project">
-                        <IconButton
-                          edge="end"
-                          color="error"
-                          aria-label={`Delete ${project.name}`}
-                          onClick={() => setToDelete(project)}
-                        >
-                          <DeleteIcon />
-                        </IconButton>
-                      </Tooltip>
-                    )}
-                  </Stack>
-                }
-              >
-                <ListItemButton component={Link} to={`/projects/${project.id}`}>
+              // The actions sit beside the link rather than on top of it (MUI's
+              // secondaryAction), so long text can never run underneath them.
+              <ListItem key={project.id} disablePadding divider>
+                <ListItemButton
+                  component={Link}
+                  to={`/projects/${project.id}`}
+                  sx={{ flex: 1, minWidth: 0 }}
+                >
                   <ListItemText
                     primary={project.name}
                     secondary={project.description}
-                    slotProps={{ primary: { sx: { overflowWrap: 'anywhere' } }, secondary: { sx: { overflowWrap: 'anywhere' } } }}
+                    slotProps={{
+                      // Long names stay on one line; the full name is in the tooltip.
+                      primary: { noWrap: true, title: project.name },
+                      // Descriptions show at most two lines.
+                      secondary: {
+                        sx: {
+                          overflowWrap: 'anywhere',
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                          overflow: 'hidden',
+                        },
+                      },
+                    }}
                   />
                 </ListItemButton>
+                <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0, px: 1 }}>
+                  {(project.role === 'owner' || project.role === 'admin') && (
+                    <Tooltip title="Edit project">
+                      <IconButton
+                        color="primary"
+                        aria-label={`Edit ${project.name}`}
+                        onClick={() => setToEdit(project)}
+                      >
+                        <EditIcon />
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                  {project.role === 'owner' && (
+                    <Tooltip title="Delete project">
+                      <IconButton
+                        color="error"
+                        aria-label={`Delete ${project.name}`}
+                        onClick={() => setToDelete(project)}
+                      >
+                        <DeleteIcon />
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                </Stack>
               </ListItem>
             ))}
           </List>
