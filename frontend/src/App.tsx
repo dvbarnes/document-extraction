@@ -12,17 +12,19 @@ type ApiState =
 
 function App() {
   return (
-    <>
+    // Full-height column: the header keeps its size and only the content below
+    // it scrolls, so long pages never push the header off screen.
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <Header />
-      <main>
+      <Box component="main" sx={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
         <Routes>
           <Route path="/" element={<Navigate to="/projects" replace />} />
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/projects/:projectId" element={<ProjectPage />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
-      </main>
-    </>
+      </Box>
+    </Box>
   )
 }
 
@@ -40,7 +42,7 @@ function Header() {
   }, [])
 
   return (
-    <AppBar position="static">
+    <AppBar position="static" sx={{ flexShrink: 0 }}>
       <Toolbar sx={{ gap: 2, flexWrap: 'wrap' }}>
         <Typography variant="h6" component={Link} to="/projects" sx={{ color: 'inherit', textDecoration: 'none', flexGrow: 1 }}>
           Document Extraction
