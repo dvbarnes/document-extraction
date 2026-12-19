@@ -7,6 +7,8 @@ export type DocumentItem = {
   id: string
   title: string
   created_at: string
+  /** A finished extraction exists, so the review page has values to show. */
+  review_available: boolean
   latest_version: {
     id: string
     version_number: number

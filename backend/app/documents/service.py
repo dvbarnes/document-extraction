@@ -12,7 +12,7 @@ import hashlib
 import json
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
@@ -83,6 +83,8 @@ class DocumentRow:
     title: str
     created_at: datetime
     latest_version: LatestVersion
+    # A finished run exists, so the review page has values to show.
+    review_available: bool = False
 
 
 @dataclass(frozen=True)
@@ -175,6 +177,22 @@ def _latest_version() -> Any:
         .limit(1)
         .correlate(Document)
         .lateral("latest")
+    )
+
+
+def _reviewable(session: Session, document_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    if not document_ids:
+        return set()
+    return set(
+        session.scalars(
+            select(DocumentVersion.document_id)
+            .join(ExtractionRun, ExtractionRun.document_version_id == DocumentVersion.id)
+            .where(
+                DocumentVersion.document_id.in_(document_ids),
+                ExtractionRun.status == "ready_for_review",
+            )
+            .distinct()
+        )
     )
 
 
@@ -273,7 +291,12 @@ def list_documents(
             "size": last.size_bytes,
         }[sort]
         next_cursor = _encode_cursor(sort, direction, filters, value, document.id)
-    return DocumentPage([_row(r[0], r) for r in page], next_cursor)
+    with session.begin():
+        reviewable = _reviewable(session, [r[0].id for r in page])
+    return DocumentPage(
+        [replace(_row(r[0], r), review_available=r[0].id in reviewable) for r in page],
+        next_cursor,
+    )
 
 
 def get_document(session: Session, project_id: uuid.UUID, document_id: uuid.UUID) -> DocumentRow:

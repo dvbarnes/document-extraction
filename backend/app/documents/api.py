@@ -54,6 +54,7 @@ class DocumentItem(BaseModel):
     title: str
     created_at: datetime
     latest_version: LatestVersionView
+    review_available: bool
 
 
 class DocumentList(BaseModel):
@@ -81,6 +82,7 @@ def _item(row: service.DocumentRow) -> DocumentItem:
         id=row.id,
         title=row.title,
         created_at=row.created_at,
+        review_available=row.review_available,
         latest_version=LatestVersionView(
             id=latest.id,
             version_number=latest.version_number,
