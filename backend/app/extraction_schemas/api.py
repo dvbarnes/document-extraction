@@ -7,9 +7,9 @@ read-only member, is a ``404 not_found``.
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -36,19 +36,26 @@ WRITE_RESPONSES: dict[int | str, dict[str, Any]] = {
 }
 
 
-class FieldDefinition(BaseModel):
-    key: str = Field(max_length=200)
+class FieldInput(BaseModel):
+    """A field as sent by the editor. ``id`` is set for existing fields only."""
+
+    id: uuid.UUID | None = None
     display_name: str = Field(default="", max_length=1000)
     instructions: str = Field(default="", max_length=10000)
     type: str = Field(max_length=50)
     required: bool = False
-    allowed_values: list[str] = Field(default_factory=list, max_length=1000)
+
+
+class FieldView(FieldInput):
+    """A saved field. ``id`` is assigned by the server and never changes."""
+
+    id: uuid.UUID
 
 
 class VersionView(BaseModel):
     id: uuid.UUID
     version_number: int
-    fields: list[FieldDefinition]
+    fields: list[FieldView]
     created_at: datetime
 
 
@@ -80,13 +87,13 @@ class VersionList(BaseModel):
 
 class CreateSchemaRequest(BaseModel):
     name: str = Field(max_length=200)
-    fields: list[FieldDefinition] = Field(max_length=1000)
+    fields: list[FieldInput] = Field(max_length=1000)
 
 
 class UpdateSchemaRequest(BaseModel):
     base_version_number: int = Field(ge=1)
     name: str | None = Field(default=None, max_length=200)
-    fields: list[FieldDefinition] = Field(max_length=1000)
+    fields: list[FieldInput] = Field(max_length=1000)
 
 
 def _error(status_code: int, code: str, message: str, **extra: Any) -> HTTPException:
@@ -108,7 +115,7 @@ def _version(row: service.VersionRow) -> VersionView:
     return VersionView(
         id=row.id,
         version_number=row.version_number,
-        fields=[FieldDefinition(**f) for f in row.fields],
+        fields=[FieldView(**f) for f in row.fields],
         created_at=row.created_at,
     )
 
@@ -144,12 +151,12 @@ def _bad_cursor() -> HTTPException:
     )
 
 
-def _field_dicts(fields: list[FieldDefinition]) -> list[dict[str, Any]]:
+def _field_dicts(fields: list[FieldInput]) -> list[dict[str, Any]]:
     result = []
     for field in fields:
-        item = field.model_dump()
+        # JSON mode stores the id as a string, the same as the saved definition.
+        item = field.model_dump(mode="json")
         item["display_name"] = item["display_name"].strip()
-        item["allowed_values"] = [v.strip() for v in item["allowed_values"]]
         result.append(item)
     return result
 
@@ -187,11 +194,29 @@ def list_schemas(
     project_id: str,
     user_id: CurrentUser,
     session: DbSession,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    sort: Literal["updated_at", "name", "version", "fields"] = "updated_at",
+    order: Literal["asc", "desc"] | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     cursor: str | None = None,
 ) -> SchemaList:
+    """Schemas of a project, each with its latest version.
+
+    ``q`` matches part of the name, ignoring case. ``sort`` defaults to the most
+    recently updated first; ``order`` defaults to A to Z for names and to
+    descending otherwise. A cursor only works with the query that produced it.
+    """
     try:
-        page = service.list_schemas(session, user_id, _uuid(project_id), limit=limit, cursor=cursor)
+        page = service.list_schemas(
+            session,
+            user_id,
+            _uuid(project_id),
+            q=(q.strip() or None) if q else None,
+            sort=sort,
+            order=order,
+            limit=limit,
+            cursor=cursor,
+        )
     except service.NotFoundError:
         raise _not_found() from None
     except service.InvalidCursorError:
@@ -255,6 +280,35 @@ def update_schema(
             latest_version_number=error.latest_version_number,
         ) from None
     return _schema(row)
+
+
+@router.delete(
+    "/{schema_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        **RESPONSES,
+        status.HTTP_409_CONFLICT: {"description": "schema_in_use: an extraction run used it"},
+    },
+)
+def delete_schema(
+    project_id: str, schema_id: str, user_id: CurrentUser, session: DbSession
+) -> Response:
+    """Permanently delete a schema and all its versions. Owners and admins only.
+
+    A schema that an extraction run has used is kept (``409 schema_in_use``),
+    so every run can still show the fields it extracted.
+    """
+    try:
+        service.delete_schema(session, user_id, _uuid(project_id), _uuid(schema_id))
+    except service.NotFoundError:
+        raise _not_found() from None
+    except service.SchemaInUseError:
+        raise _error(
+            status.HTTP_409_CONFLICT,
+            "schema_in_use",
+            "This schema has been used for extractions and can't be deleted.",
+        ) from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{schema_id}/versions", responses=RESPONSES)
