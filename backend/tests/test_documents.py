@@ -27,9 +27,8 @@ from app.models import (
     Workspace,
     WorkspaceMembership,
 )
-from app.uploads.api import get_scanner, get_storage
-from app.uploads.scanner import ScannerUnavailableError, ScanResult
-from tests.test_uploads import VALID_PDF, FakeScanner, MemoryStorage
+from app.uploads.api import get_storage
+from tests.test_uploads import VALID_PDF, MemoryStorage
 
 pytestmark = pytest.mark.db
 
@@ -82,16 +81,10 @@ def storage() -> MemoryStorage:
     return MemoryStorage()
 
 
-@pytest.fixture
-def scanner() -> FakeScanner:
-    return FakeScanner()
-
-
 def make_client(
     sessions: sessionmaker[Session],
     settings: Settings,
     storage: MemoryStorage,
-    scanner: FakeScanner,
     user_id: uuid.UUID | None,
 ) -> TestClient:
     app = create_app()
@@ -103,7 +96,6 @@ def make_client(
     app.dependency_overrides[get_session] = _session
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_storage] = lambda: storage
-    app.dependency_overrides[get_scanner] = lambda: scanner
     if user_id is not None:
         app.dependency_overrides[get_current_user_id] = lambda: user_id
     return TestClient(app)
@@ -123,9 +115,8 @@ def as_user(
     sessions: sessionmaker[Session],
     settings: Settings,
     storage: MemoryStorage,
-    scanner: FakeScanner,
 ) -> Clients:
-    return Clients(lambda uid: make_client(sessions, settings, storage, scanner, uid))
+    return Clients(lambda uid: make_client(sessions, settings, storage, uid))
 
 
 def seed(
@@ -452,17 +443,11 @@ def test_upload_storage_unavailable(world: World, as_user: Clients, storage: Mem
     assert response.status_code == 503
 
 
-def test_complete_rejections(
-    world: World, as_user: Clients, storage: MemoryStorage, scanner: FakeScanner
-) -> None:
+def test_complete_rejections(world: World, as_user: Clients, storage: MemoryStorage) -> None:
     client = as_user(world.reviewer)
     _, bad = upload(client, world, storage, content=b"not a pdf at all")
     assert bad.status_code == 422
     assert bad.json()["detail"]["code"] == "not_a_pdf"
-    scanner.result = ScanResult(clean=False, signature="Eicar")
-    _, infected = upload(client, world, storage)
-    assert infected.status_code == 422
-    assert infected.json()["detail"]["code"] == "malware_detected"
     listed = client.get(base(world)).json()["items"]
     assert {i["latest_version"]["status"] for i in listed} == {"rejected"}
     assert all(i["latest_version"]["rejection"]["message"] for i in listed)
@@ -472,7 +457,6 @@ def test_complete_file_missing_expired_and_unavailable(
     world: World,
     as_user: Clients,
     storage: MemoryStorage,
-    scanner: FakeScanner,
     sessions: sessionmaker[Session],
 ) -> None:
     client = as_user(world.reviewer)
@@ -488,9 +472,9 @@ def test_complete_file_missing_expired_and_unavailable(
         f"workspaces/{world.project}/documents/{started['document_id']}/{started['version_id']}.pdf"
     )
     storage.objects[key] = VALID_PDF
-    scanner.result = ScannerUnavailableError()
+    storage.fail.add("read")
     assert client.post(url).status_code == 503
-    scanner.result = ScanResult(clean=True)
+    storage.fail.clear()
     assert client.post(url).status_code == 200  # same version, retried
 
     expired = client.post(
