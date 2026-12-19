@@ -349,6 +349,66 @@ Anything the caller may not access, including a write by a `reviewer` or
   to a version always sees the same definition. Deleting writes a
   `schema.deleted` audit event with the name and version count.
 
+## Reviewing extracted values
+
+The review page (`/projects/:projectId/documents/:documentId/review`) shows the
+document's PDF (PDF.js, loaded on demand) beside editable fields. It belongs to
+the document: the server resolves the **current run**, the newest run with status
+`ready_for_review`. Run ids never appear in URLs or the UI. Older runs and their
+revisions stay in the database as history and are not shown. The grid links a
+document's file name to the page once its file has passed the upload checks,
+and its title once `review_available` is true. A document that was never
+extracted shows its PDF and a **Start extraction** action that asks for a schema.
+
+Endpoints under `/api/projects/{project_id}/documents/{document_id}/review`. The
+caller comes from `get_current_user_id`; inaccessible records and a viewer who
+tries to write answer `404 not_found`.
+
+| Request | Roles | Result |
+| --- | --- | --- |
+| `GET .../review` | owner, admin, reviewer, viewer | The current run's schema and version, fields (type, required, `max_length`), each with the original `suggestion`, `confidence`, `evidence`, current `value`, `edited`, `missing` and `error`, plus the latest `revision` and `can_edit`. `rerun` describes a newer run that is `queued`, `processing` or `failed` while the previous values stay current. `run` is `null` until a first extraction has finished; a ready document that was never extracted returns `run: null` and `rerun: null`, and `can_edit` then says whether the caller may start one. `404` when the document has no file that passed the checks. |
+| `PUT .../review` with `{run_id, base_revision_number, values}` | owner, admin, reviewer | Appends a `draft` revision and returns the new state. Never approves. |
+| `POST .../review/approve` with the same body | owner, admin, reviewer | Appends an `approved` revision. |
+| `POST .../review/rerun` with `{schema_id?}` | owner, admin, reviewer | `202`. Queues a run with the latest version of the schema (the current one by default). A document's first extraction must send `schema_id`, else `422 schema_required`. `409 rerun_in_progress`, `409 no_ready_file`. |
+| `GET .../review/file` | owner, admin, reviewer, viewer | `{url, expires_in_seconds}`: a short-lived link to the PDF the current values came from, or the latest checked file when there are none yet. |
+
+- `values` maps every schema field id to its value (`null` for none). Strings are
+  text, `integer`/`decimal` a number or numeric string, `boolean` true/false,
+  `date` `YYYY-MM-DD`. Revisions store `{"format_version": 1, "fields": {...}}` in
+  `review_revisions.values`; `revision_number` starts at 1.
+- A save names the run and revision it was based on (`0` if none). `409
+  run_replaced` means a re-run finished and replaced that run; `409
+  stale_revision` means someone saved first. Neither stores anything.
+- **Validation is on the server only.** A draft is refused with `422
+  validation_failed` (`errors: [{path: <field id>, code, message}]`) for an
+  unknown field id or `too_long`. Approval also refuses `required` and
+  `invalid_type`, including fields left out of the request. `GET` reports the
+  same type and length problems of the current values as `error`.
+- Every write adds an audit event: `review.draft_saved`, `review.approved`,
+  `extraction_run.requested` (re-run).
+- A re-run replaces the visible values when it finishes. The page asks first when
+  a saved draft, an approval or unsaved edits exist.
+
+### Evidence format
+
+`field_results.evidence` is free-form JSON; the review page reads this shape
+(`format_version` 1):
+
+```json
+{"format_version": 1, "page": 2, "quote": "Acme Ltd", "source": "native",
+ "bbox": {"x": 72, "y": 100, "width": 200, "height": 14},
+ "page_width": 612, "page_height": 792}
+```
+
+`page` is 1-based. `bbox`, `page_width` and `page_height` are in PDF points, from
+the top-left of the page at 0° rotation; the page applies zoom and rotation.
+`source` is `native` or `ocr`. Without a usable `bbox` (missing, or not inside the
+page) the page shows the page number and quote with "no position" and draws
+nothing. The extractor that writes this shape is separate work.
+
+The PDF is fetched by the browser from object storage with the presigned link,
+so the bucket's CORS rules must allow `GET` from the web app's origin.
+
 ## Background jobs
 
 Extraction runs asynchronously. `POST /api/extraction-runs` inserts a `queued`

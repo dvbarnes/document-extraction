@@ -1,5 +1,5 @@
 import DeleteIcon from '@mui/icons-material/Delete'
-import { Box, Chip, Tooltip } from '@mui/material'
+import { Box, Chip, Link as MuiLink, Tooltip } from '@mui/material'
 import {
   GridActionsCellItem,
   getGridSingleSelectOperators,
@@ -7,6 +7,7 @@ import {
   type GridColDef,
   type GridFilterOperator,
 } from '@mui/x-data-grid'
+import { Link } from 'react-router'
 import { DOCUMENT_STATUSES, type DocumentItem } from './api'
 import DateRangeFilter, { type DateRange } from './DateRangeFilter'
 import { formatSize, STATUS_COLORS, STATUS_LABELS } from './status'
@@ -27,6 +28,7 @@ const betweenOperator: GridFilterOperator<DocumentItem, string, DateRange> = {
 }
 
 export function documentColumns(
+  projectId: string,
   canDelete: boolean,
   onDelete: (doc: DocumentItem) => void,
 ): GridColDef<DocumentItem>[] {
@@ -39,7 +41,16 @@ export function documentColumns(
       sortingOrder: ['asc', 'desc'],
       // The API's search matches the title or the file name.
       filterOperators: titleOperators,
-      renderCell: ({ row }) => <Box sx={WRAP}>{row.title}</Box>,
+      renderCell: ({ row }) =>
+        row.review_available ? (
+          <Box sx={WRAP}>
+            <MuiLink component={Link} to={`/projects/${projectId}/documents/${row.id}/review`}>
+              {row.title}
+            </MuiLink>
+          </Box>
+        ) : (
+          <Box sx={WRAP}>{row.title}</Box>
+        ),
     },
     {
       field: 'original_filename',
@@ -49,7 +60,17 @@ export function documentColumns(
       sortable: false,
       filterable: false,
       valueGetter: (_, row) => row.latest_version.original_filename,
-      renderCell: ({ value }) => <Box sx={WRAP}>{value as string}</Box>,
+      // Opens the review page, where an unextracted document can be started.
+      renderCell: ({ row, value }) =>
+        row.latest_version.status === 'ready' || row.review_available ? (
+          <Box sx={WRAP}>
+            <MuiLink component={Link} to={`/projects/${projectId}/documents/${row.id}/review`}>
+              {value as string}
+            </MuiLink>
+          </Box>
+        ) : (
+          <Box sx={WRAP}>{value as string}</Box>
+        ),
     },
     {
       field: 'status',

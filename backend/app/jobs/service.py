@@ -26,6 +26,7 @@ from app.config import Settings
 from app.jobs.stages import StageError, StageOutput
 from app.jobs.states import STAGE_NAMES, RunStatus, StageStatus, check_transition
 from app.models import (
+    AuditEvent,
     DocumentVersion,
     ExtractionRun,
     ExtractionSchemaVersion,
@@ -193,6 +194,17 @@ def create_run(
             if (found := replay()) is not None:
                 return found
             raise RuntimeError("idempotent insert found no existing run")  # pragma: no cover
+        if requested_by_id is not None:
+            session.add(
+                AuditEvent(
+                    workspace_id=workspace_id,
+                    actor_user_id=requested_by_id,
+                    action="extraction_run.requested",
+                    target_type="extraction_run",
+                    target_id=run_id,
+                    details={"document_version_id": str(document_version_id)},
+                )
+            )
         session.execute(
             insert(RunStage),
             [

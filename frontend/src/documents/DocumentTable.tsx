@@ -179,7 +179,7 @@ export default function DocumentTable({ project, uploads }: { project: Project; 
     update(NO_FILTERS)
   }
 
-  const columns = useMemo(() => documentColumns(canDelete, setToDelete), [canDelete])
+  const columns = useMemo(() => documentColumns(project.id, canDelete, setToDelete), [project.id, canDelete])
   // Memoized: a new array on every render looks like a sort change to the grid.
   const sortModel = useMemo<GridSortModel>(
     () => [{ field: query.sort, sort: query.order }],

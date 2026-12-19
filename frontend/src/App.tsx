@@ -2,6 +2,7 @@ import { AppBar, Box, Container, Link as MuiLink, Toolbar, Typography } from '@m
 import { Link, Navigate, Route, Routes } from 'react-router'
 import ProjectPage from './projects/ProjectPage'
 import ProjectsPage from './projects/ProjectsPage'
+import ReviewPage from './review/ReviewPage'
 import SchemaEditorPage from './schemas/SchemaEditorPage'
 import SchemasPage from './schemas/SchemasPage'
 
@@ -18,6 +19,7 @@ function App() {
           <Route path="/projects/:projectId" element={<ProjectPage />} />
           <Route path="/projects/:projectId/schemas" element={<SchemasPage />} />
           <Route path="/projects/:projectId/schemas/:schemaId" element={<SchemaEditorPage />} />
+          <Route path="/projects/:projectId/documents/:documentId/review" element={<ReviewPage />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </Box>

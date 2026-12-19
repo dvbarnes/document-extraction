@@ -13,6 +13,7 @@ function doc(n: number, over: Record<string, unknown> = {}) {
     id: `d-${n}`,
     title: `Document ${n}`,
     created_at: '2026-12-16T10:00:00Z',
+    review_available: false,
     latest_version: {
       id: `v-${n}`,
       version_number: 1,
@@ -99,6 +100,22 @@ describe('document table states', () => {
     expect(await screen.findByText('Document 1')).toBeInTheDocument()
     expect(location()).toBe(`/projects/${PROJECT.id}`)
     expect(lastList(fetchMock).searchParams.has('q')).toBe(false)
+  })
+
+  it('links a document with a finished extraction to its review page', async () => {
+    setup(() => page([doc(1), { ...doc(2), review_available: true }]))
+    const link = await screen.findByRole('link', { name: 'Document 2' })
+    expect(link).toHaveAttribute('href', `/projects/${PROJECT.id}/documents/d-2/review`)
+    expect(screen.queryByRole('link', { name: 'Document 1' })).not.toBeInTheDocument()
+  })
+
+  it('links the file name of every checked document to its review page', async () => {
+    setup(() => page([doc(1), doc(2, { status: 'pending_upload' }), doc(3, { status: 'rejected' })]))
+    const link = await screen.findByRole('link', { name: 'file-1.pdf' })
+    expect(link).toHaveAttribute('href', `/projects/${PROJECT.id}/documents/d-1/review`)
+    expect(screen.getByText('file-2.pdf')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'file-2.pdf' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'file-3.pdf' })).not.toBeInTheDocument()
   })
 
   it('renders each row with status, rejection reason and size', async () => {
