@@ -347,7 +347,7 @@ describe('upload', () => {
     let calls = 0
     uploadSetup(() =>
       ++calls === 1
-        ? json(503, { detail: { code: 'scanner_unavailable', message: 'Scan unavailable.' } })
+        ? json(503, { detail: { code: 'storage_unavailable', message: 'Storage unavailable.' } })
         : json(200, doc(9)),
     )
     await screen.findByText('Document 1')

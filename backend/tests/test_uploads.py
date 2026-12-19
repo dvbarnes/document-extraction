@@ -1,8 +1,7 @@
-"""Secure PDF upload: validation, scanning, authorization and failure handling.
+"""Secure PDF upload: validation, authorization and failure handling.
 
-Uses real PostgreSQL, an in-memory object store and mocked scanner outcomes.
-Fixtures are tiny PDFs built in memory; the "infected" case is a mocked scanner
-verdict, not real malware.
+Uses real PostgreSQL and an in-memory object store. Fixtures are tiny PDFs built
+in memory.
 """
 
 import hashlib
@@ -35,8 +34,7 @@ from app.models import (
 )
 from app.storage import ObjectNotFoundError, StorageError
 from app.uploads import service
-from app.uploads.api import get_scanner, get_storage
-from app.uploads.scanner import ScannerUnavailableError, ScanResult, parse_clamd_reply
+from app.uploads.api import get_storage
 from app.uploads.validation import RejectionCode, check_pdf
 
 pytestmark = pytest.mark.db
@@ -94,18 +92,6 @@ class MemoryStorage:
         self.objects.pop(key, None)
 
 
-class FakeScanner:
-    def __init__(self) -> None:
-        self.result: ScanResult | Exception = ScanResult(clean=True)
-        self.calls = 0
-
-    def scan(self, data: bytes) -> ScanResult:
-        self.calls += 1
-        if isinstance(self.result, Exception):
-            raise self.result
-        return self.result
-
-
 @dataclass
 class World:
     workspace_id: uuid.UUID
@@ -151,16 +137,10 @@ def storage() -> MemoryStorage:
 
 
 @pytest.fixture
-def scanner() -> FakeScanner:
-    return FakeScanner()
-
-
-@pytest.fixture
 def client(
     sessions: sessionmaker[Session],
     settings: Settings,
     storage: MemoryStorage,
-    scanner: FakeScanner,
 ) -> Iterator[TestClient]:
     app = create_app()
 
@@ -171,7 +151,6 @@ def client(
     app.dependency_overrides[get_session] = session_dep
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_storage] = lambda: storage
-    app.dependency_overrides[get_scanner] = lambda: scanner
     yield TestClient(app)
 
 
@@ -281,13 +260,13 @@ def test_new_version_of_existing_document_increments_version_number(
     assert body["document_id"] == str(document_id)
 
 
-def test_completion_is_idempotent_and_does_not_rescan(
-    client: TestClient, world: World, storage: MemoryStorage, scanner: FakeScanner
+def test_completion_is_idempotent_and_does_not_recheck(
+    client: TestClient, world: World, storage: MemoryStorage
 ) -> None:
     version_id, _, _ = upload_and_complete(client, world, storage, VALID_PDF)
+    storage.fail.add("read")  # a second check would fail with 503
     again = complete(client, world, version_id)
     assert again.status_code == 200
-    assert scanner.calls == 1
 
 
 # --- Invalid input --------------------------------------------------------------
@@ -381,66 +360,6 @@ def test_stored_size_differing_from_declared_is_rejected(
 def test_limit_is_configurable() -> None:
     with pytest.raises(ValueError):
         Settings(upload_max_bytes=10)
-
-
-# --- Scanning -------------------------------------------------------------------
-
-
-def test_infected_file_is_rejected_and_deleted(
-    client: TestClient,
-    world: World,
-    storage: MemoryStorage,
-    scanner: FakeScanner,
-    sessions: sessionmaker[Session],
-) -> None:
-    scanner.result = ScanResult(clean=False, signature="Eicar-Test-Signature")
-    version_id, status, body = upload_and_complete(client, world, storage, VALID_PDF)
-    assert status == 422
-    assert body["detail"]["code"] == "malware_detected"
-    assert "Eicar" not in str(body)  # signature names are not shown to users
-    row = version_row(sessions, version_id)
-    assert row.status == "rejected"
-    assert row.sha256 is None
-    assert row.object_key not in storage.objects
-
-
-def test_scanner_outage_is_not_a_clean_result(
-    client: TestClient,
-    world: World,
-    storage: MemoryStorage,
-    scanner: FakeScanner,
-    sessions: sessionmaker[Session],
-) -> None:
-    scanner.result = ScannerUnavailableError("down")
-    version_id, status, body = upload_and_complete(client, world, storage, VALID_PDF)
-    assert status == 503
-    assert body["detail"]["code"] == "scanner_unavailable"
-    assert version_row(sessions, version_id).status == "pending_upload"
-    # Retry after the scanner recovers.
-    scanner.result = ScanResult(clean=True)
-    assert complete(client, world, version_id).status_code == 200
-    assert version_row(sessions, version_id).status == "ready"
-
-
-def test_clamd_reply_parsing() -> None:
-    assert parse_clamd_reply(b"stream: OK\0").clean
-    infected = parse_clamd_reply(b"stream: Eicar-Test-Signature FOUND\0")
-    assert not infected.clean and infected.signature == "Eicar-Test-Signature"
-    with pytest.raises(ScannerUnavailableError):
-        parse_clamd_reply(b"INSTREAM size limit exceeded. ERROR\0")
-    with pytest.raises(ScannerUnavailableError):
-        parse_clamd_reply(b"")
-
-
-def test_scanning_cannot_be_disabled_in_production() -> None:
-    with pytest.raises(ValueError, match="scanner_backend"):
-        get_settings().model_copy().__class__(
-            **{
-                **get_settings().model_dump(),
-                "environment": "production",
-                "scanner_backend": "disabled",
-            }
-        )
 
 
 def test_check_pdf_accepts_valid_pdf() -> None:
@@ -565,15 +484,14 @@ def test_database_failure_when_releasing_leaves_version_pending(
     storage: MemoryStorage,
     sessions: sessionmaker[Session],
     settings: Settings,
-    scanner: FakeScanner,
 ) -> None:
     _, body = initiate(client, world)
     version_id = uuid.UUID(str(body["version_id"]))
     storage.objects[version_row(sessions, version_id).object_key] = VALID_PDF
 
-    class FailingScanner:
-        def scan(self, data: bytes) -> ScanResult:
-            # Break the table so the release UPDATE fails.
+    class FailingStorage(MemoryStorage):
+        def read(self, key: str, *, max_bytes: int) -> bytes:
+            # Break the table after the checks start, so the release UPDATE fails.
             with sessions() as other, other.begin():
                 other.execute(
                     text(
@@ -581,15 +499,14 @@ def test_database_failure_when_releasing_leaves_version_pending(
                         "CHECK (status <> 'ready') NOT VALID"
                     )
                 )
-            return ScanResult(clean=True)
+            return super().read(key, max_bytes=max_bytes)
 
     with sessions() as session:
         try:
             with pytest.raises(Exception):  # noqa: B017, PT011
                 service.complete_upload(
                     session,
-                    storage,
-                    FailingScanner(),
+                    FailingStorage(objects=storage.objects),
                     settings,
                     workspace_id=world.workspace_id,
                     user_id=world.uploader,

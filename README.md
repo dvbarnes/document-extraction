@@ -36,7 +36,7 @@ To run the steps by hand instead, use four terminals:
 ```sh
 # 1. PostgreSQL, Redis and object storage
 docker compose up -d --wait postgres redis object-storage
-docker compose up object-storage-setup   # creates the private bucket, then exits
+docker compose up object-storage-setup   # creates the private bucket and its CORS rules, then exits
 
 # 2. API on http://localhost:8000
 cd backend
@@ -198,9 +198,6 @@ API with a message that names the setting.
 | `S3_SECRET_ACCESS_KEY` | yes | Object storage credentials. |
 | `UPLOAD_MAX_BYTES` | no | Largest accepted PDF. Default 52428800 (50 MiB). |
 | `UPLOAD_URL_EXPIRY_SECONDS` | no | How long an upload URL, and the upload itself, stays valid. Default 900. |
-| `SCANNER_BACKEND` | no | `clamav` (default) or `disabled`. `disabled` is refused when `ENVIRONMENT=production`. |
-| `CLAMD_HOST` / `CLAMD_PORT` | no | ClamAV daemon. Default `localhost:3310`. |
-| `CLAMD_TIMEOUT_SECONDS` | no | Default 30. |
 | `CORS_ALLOWED_ORIGINS` | no | JSON list of browser origins. Default `["http://localhost:5173"]`. |
 | `TEST_DATABASE_URL` | tests only | A disposable database. The test suite drops and recreates its schema. |
 
@@ -260,8 +257,8 @@ paging has no duplicates or gaps. There is no total count.
 
 **Checks** (in order): size against `UPLOAD_MAX_BYTES` and the declared size;
 the file starts with `%PDF-` and parses (the filename and declared type are
-never trusted); not encrypted; then the malware scan. The SHA-256 is computed
-from the stored bytes. Object keys are
+never trusted); not encrypted. Files are not scanned for malware. The SHA-256
+is computed from the stored bytes. Object keys are
 `workspaces/{workspace_id}/documents/{document_id}/{version_id}.pdf`: the
 uploaded filename is kept only as display metadata.
 
@@ -277,22 +274,14 @@ uploaded filename is kept only as display metadata.
 | 410 | `upload_expired` | The upload window passed. Start again. |
 | 413 | `file_too_large` | Over the limit (at initiation). |
 | 415 | `unsupported_media_type` | Declared type is not `application/pdf`. |
-| 422 | `file_too_large`, `size_mismatch`, `not_a_pdf`, `malformed_pdf`, `encrypted_pdf_unsupported`, `malware_detected` | The file was rejected and its bytes deleted. The version is `rejected`; this is final. |
-| 503 | `storage_unavailable`, `scanner_unavailable` | Could not decide. The version stays `pending_upload`; call complete again. |
+| 422 | `file_too_large`, `size_mismatch`, `not_a_pdf`, `malformed_pdf`, `encrypted_pdf_unsupported` | The file was rejected and its bytes deleted. The version is `rejected`; this is final. |
+| 503 | `storage_unavailable` | Could not decide. The version stays `pending_upload`; call complete again. |
 
-**Failure handling.** An unreachable scanner or storage is never treated as a
-pass. Definite failures mark the version `rejected` and delete the object (a
+**Failure handling.** Unreachable storage is never treated as a pass. Definite failures mark the version `rejected` and delete the object (a
 failed delete is logged; the object stays private and unreferenced). Versions
 that are never completed become `expired` and their objects are deleted by a
 Celery beat task every five minutes. Completion is idempotent. If presigning
 fails at initiation, the pending row is rolled back.
-
-**Scanner: ClamAV.** The API streams the file to `clamd` (`INSTREAM`), so
-nothing is written to disk. `docker compose` starts a `clamav` service; its
-first start downloads signatures and takes a minute or two. Local `.env.example`
-sets `SCANNER_BACKEND=disabled` so `make dev` works immediately; set it to
-`clamav` to scan locally. Production must use `clamav` (or a replacement behind
-the `Scanner` interface in `app/uploads/scanner.py`).
 
 **Storage: S3 API via `boto3`** (RustFS locally). Upload URLs are signed with
 `Content-Length`, so storage rejects bodies of another size; the API re-checks
@@ -300,8 +289,8 @@ the stored size anyway. Use a bucket with block-public-access enabled.
 
 **Scope.** Encrypted PDFs are rejected, never decrypted. `user_id` is explicit
 (like `workspace_id` for runs) until authentication (DVB-39); the membership
-check is already enforced. Files are read fully into memory for validation and
-scanning, bounded by `UPLOAD_MAX_BYTES`. Audit events record initiation,
+check is already enforced. Files are read fully into memory for validation,
+bounded by `UPLOAD_MAX_BYTES`. Audit events record initiation,
 release, rejection, expiry and download.
 
 ## Extraction schemas

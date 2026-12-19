@@ -18,7 +18,6 @@ from app.db import get_session
 from app.models import DocumentVersion
 from app.storage import ObjectStorage, S3Storage, StorageError
 from app.uploads import service
-from app.uploads.scanner import Scanner, build_scanner
 from app.uploads.validation import REJECTION_MESSAGES
 
 router = APIRouter(prefix="/document-versions", tags=["documents"])
@@ -26,10 +25,6 @@ router = APIRouter(prefix="/document-versions", tags=["documents"])
 
 def get_storage(settings: Annotated[Settings, Depends(get_settings)]) -> ObjectStorage:
     return S3Storage(settings)
-
-
-def get_scanner(settings: Annotated[Settings, Depends(get_settings)]) -> Scanner:
-    return build_scanner(settings)
 
 
 class InitiateUploadRequest(BaseModel):
@@ -157,7 +152,7 @@ def initiate_upload(
         409: {"model": ErrorBody, "description": "No file uploaded yet"},
         410: {"model": ErrorBody, "description": "Upload window expired"},
         422: {"model": ErrorBody, "description": "File rejected"},
-        503: {"model": ErrorBody, "description": "Storage or scanner unavailable; retry"},
+        503: {"model": ErrorBody, "description": "Storage unavailable; retry"},
     },
 )
 def complete_upload(
@@ -166,9 +161,8 @@ def complete_upload(
     session: Annotated[Session, Depends(get_session)],
     settings: Annotated[Settings, Depends(get_settings)],
     storage: Annotated[ObjectStorage, Depends(get_storage)],
-    scanner: Annotated[Scanner, Depends(get_scanner)],
 ) -> VersionView:
-    """Validate and scan the uploaded file. ``200`` means it is ready for processing.
+    """Validate the uploaded file. ``200`` means it is ready for processing.
 
     Any other outcome means the document is not ingested. ``503`` and ``409``
     leave the version pending, so call this again.
@@ -177,7 +171,6 @@ def complete_upload(
         result = service.complete_upload(
             session,
             storage,
-            scanner,
             settings,
             workspace_id=body.workspace_id,
             user_id=body.user_id,

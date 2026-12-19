@@ -3,10 +3,10 @@
 Flow: ``initiate`` records a ``pending_upload`` version and returns a presigned
 PUT URL. The client uploads straight to private storage, then calls ``complete``.
 Only ``complete`` can make a version ``ready``, and only after the stored bytes
-pass the size, content, encryption and malware checks.
+pass the size, content and encryption checks.
 
 Failure handling: anything that does not give a definite answer (storage down,
-scanner down, database error) leaves the version ``pending_upload`` so the same
+database error) leaves the version ``pending_upload`` so the same
 completion can simply be retried. Definite failures mark the version
 ``rejected`` and delete the stored object. Versions never completed expire and
 are cleaned up by ``expire_stale_uploads``.
@@ -27,7 +27,6 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.models import AuditEvent, Document, DocumentVersion, WorkspaceMembership
 from app.storage import ObjectNotFoundError, ObjectStorage, StorageError, object_key
-from app.uploads.scanner import Scanner, ScannerUnavailableError
 from app.uploads.validation import REJECTION_MESSAGES, RejectionCode, check_pdf
 
 logger = logging.getLogger(__name__)
@@ -54,7 +53,7 @@ class InvalidRequestError(Exception):
 
 
 class UploadNotReadyError(Exception):
-    """Completion cannot be decided yet: no file, or storage/scanner unavailable."""
+    """Completion cannot be decided yet: no file, or storage unavailable."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -229,7 +228,6 @@ def _reject(
     version: DocumentVersion,
     code: RejectionCode,
     actor: uuid.UUID | None,
-    detail: str | None = None,
 ) -> Completion:
     with session.begin():
         result = session.execute(
@@ -244,7 +242,7 @@ def _reject(
                 version,
                 actor,
                 "document_version.rejected",
-                {"code": code.value, **({"detail": detail} if detail else {})},
+                {"code": code.value},
             )
     _delete_quietly(storage, version.object_key)
     session.refresh(version)
@@ -262,7 +260,6 @@ def _delete_quietly(storage: ObjectStorage, key: str) -> None:
 def complete_upload(
     session: Session,
     storage: ObjectStorage,
-    scanner: Scanner,
     settings: Settings,
     *,
     workspace_id: uuid.UUID,
@@ -325,19 +322,6 @@ def complete_upload(
     problem = check_pdf(data)
     if problem is not None:
         return _reject(session, storage, version, problem, user_id)
-
-    # Scan last: it is the slowest check and only runs on well-formed PDFs.
-    try:
-        scan = scanner.scan(data)
-    except ScannerUnavailableError:
-        raise UploadNotReadyError(
-            "scanner_unavailable", "The security scan is unavailable. Try again shortly."
-        ) from None
-    if not scan.clean:
-        logger.warning("upload rejected by scanner", extra={"version_id": str(version.id)})
-        return _reject(
-            session, storage, version, RejectionCode.INFECTED, user_id, detail=scan.signature
-        )
 
     digest = hashlib.sha256(data).hexdigest()
     with session.begin():
