@@ -46,20 +46,9 @@ services:
     volumes:
       - object-storage-data:/data
 
-  # Malware scanner for uploads (clamd on port 3310). The first start downloads
-  # virus signatures and can take a minute or two.
-  clamav:
-    image: clamav/clamav:stable
-    ports:
-      - "3310:3310"
-    healthcheck:
-      test: ["CMD", "clamdcheck.sh"]
-      interval: 10s
-      timeout: 10s
-      retries: 30
-      start_period: 120s
-
-  # Creates the private documents bucket, then exits.
+  # Creates the private documents bucket and its CORS rules, then exits. The
+  # browser PUTs uploads straight to a presigned URL from the Vite origin, so
+  # without CORS the browser blocks them. Safe to rerun.
   object-storage-setup:
     image: amazon/aws-cli:latest
     depends_on:
@@ -71,12 +60,22 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
+        s3="aws --endpoint-url http://object-storage:9000 s3api"
+        ready=
         for i in $$(seq 1 30); do
-          aws --endpoint-url http://object-storage:9000 s3api head-bucket --bucket docex-documents 2>/dev/null && exit 0
-          aws --endpoint-url http://object-storage:9000 s3api create-bucket --bucket docex-documents && exit 0
+          $$s3 head-bucket --bucket docex-documents 2>/dev/null && ready=1 && break
+          $$s3 create-bucket --bucket docex-documents && ready=1 && break
           sleep 1
         done
-        exit 1
+        [ -n "$$ready" ] || exit 1
+        $$s3 put-bucket-cors --bucket docex-documents --cors-configuration '{
+          "CORSRules": [{
+            "AllowedOrigins": ["http://localhost:5173"],
+            "AllowedMethods": ["PUT", "GET"],
+            "AllowedHeaders": ["content-type"],
+            "MaxAgeSeconds": 3000
+          }]
+        }'
 
 volumes:
   postgres-data:

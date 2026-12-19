@@ -158,7 +158,7 @@ Index(
 
 # Upload lifecycle of a document version. Only ``ready`` versions may be processed.
 #   pending_upload -> ready      all checks passed
-#   pending_upload -> rejected   invalid, oversized, encrypted or infected file
+#   pending_upload -> rejected   invalid, oversized or encrypted file
 #   pending_upload -> expired    never completed; cleaned up by the sweep
 VERSION_STATUSES = ("pending_upload", "ready", "rejected", "expired")
 

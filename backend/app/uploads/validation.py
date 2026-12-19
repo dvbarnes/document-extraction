@@ -15,7 +15,6 @@ class RejectionCode(StrEnum):
     NOT_A_PDF = "not_a_pdf"
     MALFORMED_PDF = "malformed_pdf"
     ENCRYPTED_PDF = "encrypted_pdf_unsupported"
-    INFECTED = "malware_detected"
 
 
 REJECTION_MESSAGES = {
@@ -29,7 +28,6 @@ REJECTION_MESSAGES = {
         "Password-protected or encrypted PDFs are not supported. "
         "Remove the protection and upload again."
     ),
-    RejectionCode.INFECTED: "The file failed the security scan and was rejected.",
 }
 
 PDF_MAGIC = b"%PDF-"

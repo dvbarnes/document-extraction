@@ -22,10 +22,8 @@ from app.uploads import service as uploads
 from app.uploads.api import (
     ErrorBody,
     InitiateUploadResponse,
-    get_scanner,
     get_storage,
 )
-from app.uploads.scanner import Scanner
 from app.uploads.validation import REJECTION_MESSAGES
 
 router = APIRouter(prefix="/projects/{project_id}/documents", tags=["documents"])
@@ -231,7 +229,7 @@ def initiate_upload(
         409: {"model": ErrorBody, "description": "No file uploaded yet; call again"},
         410: {"model": ErrorBody, "description": "Upload window expired"},
         422: {"model": ErrorBody, "description": "File rejected"},
-        503: {"model": ErrorBody, "description": "Storage or scanner unavailable; call again"},
+        503: {"model": ErrorBody, "description": "Storage unavailable; call again"},
     },
 )
 def complete_upload(
@@ -242,7 +240,6 @@ def complete_upload(
     session: DbSession,
     settings: Annotated[Settings, Depends(get_settings)],
     storage: Annotated[ObjectStorage, Depends(get_storage)],
-    scanner: Annotated[Scanner, Depends(get_scanner)],
 ) -> DocumentItem:
     """Check the uploaded file. ``200`` means it is ``ready``."""
     try:
@@ -251,7 +248,6 @@ def complete_upload(
         result = uploads.complete_upload(
             session,
             storage,
-            scanner,
             settings,
             workspace_id=project_id,
             user_id=user_id,
