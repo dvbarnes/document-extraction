@@ -236,7 +236,9 @@ export default function DocumentTable({ project, uploads }: { project: Project; 
           onFilterModelChange={changeFilter}
           filterDebounceMs={SEARCH_DEBOUNCE_MS}
           paginationMode="server"
-          rowCount={-1}
+          // Unknown (-1) while there are more pages; on the last page the total is known.
+          // Passing it keeps "next page" disabled, which -1 alone doesn't do in the browser.
+          rowCount={nextCursor ? -1 : page * query.limit + items.length}
           paginationMeta={{ hasNextPage: Boolean(nextCursor) }}
           paginationModel={{ page, pageSize: query.limit }}
           onPaginationModelChange={changePage}

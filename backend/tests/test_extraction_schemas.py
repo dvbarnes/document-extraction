@@ -150,7 +150,7 @@ def add_run(
 def test_round_trip_preserves_order_and_settings(owner: TestClient, world: World) -> None:
     fields = [
         field("Total", type="decimal", required=True, instructions="Grand total"),
-        field("Status", instructions="Paid or open"),
+        field("Status", instructions="Paid or open", max_length=40),
         field("Due", type="date"),
     ]
     created = create(owner, world, fields)
@@ -158,7 +158,8 @@ def test_round_trip_preserves_order_and_settings(owner: TestClient, world: World
     body = created.json()
     assert body["latest_version"]["version_number"] == 1
     fetched = owner.get(url(world, f"/{body['id']}")).json()["latest_version"]["fields"]
-    assert without_ids(fetched) == fields
+    # Fields without a limit come back with max_length null.
+    assert without_ids(fetched) == [{"max_length": None, **f} for f in fields]
     # The server assigns every field a distinct UUID.
     ids = [uuid.UUID(f["id"]) for f in fetched]
     assert len(set(ids)) == 3
@@ -201,8 +202,80 @@ def test_validation_errors_name_the_field_and_write_nothing(
 
 
 def test_limits_are_inclusive(owner: TestClient, world: World) -> None:
-    """A 50-character display name and 500-character instructions are accepted."""
-    assert create(owner, world, [field("y" * 50, instructions="x" * 500)]).status_code == 201
+    """A 50-character name and display name and 500-character instructions are accepted."""
+    fields = [field("y" * 50, instructions="x" * 500)]
+    assert create(owner, world, fields, name="n" * 50).status_code == 201
+
+
+def test_schema_name_is_at_most_50_characters(
+    owner: TestClient, world: World, sessions: sessionmaker[Session]
+) -> None:
+    too_long = create(owner, world, [], name="n" * 51)
+    assert too_long.status_code == 422
+    assert too_long.json()["detail"]["errors"] == [
+        {"path": "name", "code": "too_long", "message": "At most 50 characters."}
+    ]
+    assert counts(sessions) == (0, 0, 0)
+    # Surrounding spaces are trimmed before the limit applies.
+    assert create(owner, world, [], name=f"  {'n' * 50}  ").status_code == 201
+    created = create(owner, world, [], name="Short").json()
+    renamed = owner.put(
+        url(world, f"/{created['id']}"),
+        json={"base_version_number": 1, "name": "r" * 51, "fields": []},
+    )
+    assert renamed.status_code == 422
+    assert renamed.json()["detail"]["errors"][0]["path"] == "name"
+
+
+def test_string_fields_can_have_a_max_length_or_none(
+    owner: TestClient, world: World, sessions: sessionmaker[Session]
+) -> None:
+    created = create(
+        owner,
+        world,
+        [field("Code", max_length=12), field("Notes"), field("Total", type="decimal")],
+    )
+    assert created.status_code == 201, created.text
+    fields = created.json()["latest_version"]["fields"]
+    assert [f["max_length"] for f in fields] == [12, None, None]
+    with sessions() as session:
+        stored = session.scalars(select(ExtractionSchemaVersion.definition)).one()["fields"]
+    # Only a set limit is stored; an unrestricted string has no key at all.
+    assert stored[0]["max_length"] == 12
+    assert "max_length" not in stored[1] and "max_length" not in stored[2]
+
+    path = url(world, f"/{created.json()['id']}")
+    same = owner.put(path, json={"base_version_number": 1, "fields": fields})
+    assert same.json()["latest_version"]["version_number"] == 1
+    changed = [{**fields[0], "max_length": None}, *fields[1:]]
+    saved = owner.put(path, json={"base_version_number": 1, "fields": changed})
+    assert saved.json()["latest_version"]["version_number"] == 2
+    assert saved.json()["latest_version"]["fields"][0]["max_length"] is None
+
+
+def test_max_length_must_be_in_range_and_only_on_strings(
+    owner: TestClient, world: World, sessions: sessionmaker[Session]
+) -> None:
+    response = create(
+        owner,
+        world,
+        [
+            field("A", max_length=0),
+            field("B", max_length=10_001),
+            field("C", type="date", max_length=10),
+            field("D", max_length=1),
+            field("E", max_length=10_000),
+        ],
+    )
+    assert response.status_code == 422
+    errors = response.json()["detail"]["errors"]
+    assert [(e["path"], e["code"]) for e in errors] == [
+        ("fields[0].max_length", "invalid_max_length"),
+        ("fields[1].max_length", "invalid_max_length"),
+        ("fields[2].max_length", "invalid_max_length"),
+    ]
+    assert errors[2]["message"] == "Only string fields can have a maximum length."
+    assert counts(sessions) == (0, 0, 0)
 
 
 def test_too_many_fields_and_blank_name(owner: TestClient, world: World) -> None:

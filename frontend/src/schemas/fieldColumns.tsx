@@ -3,13 +3,16 @@ import { Box } from '@mui/material'
 import type { GridColDef } from '@mui/x-data-grid'
 import { FIELD_TYPES, type FieldType } from './api'
 
-/** One row of the field list. `id` is the field's position (0-based) in the form. */
+/** One row of the field list. `id` is the field's id, or a temporary key for a new field. */
 export type FieldRow = {
-  id: number
+  id: string
   position: number
   name: string
   type: FieldType
+  maxLength: number | null
   required: boolean
+  /** Has edits that aren't saved yet. */
+  unsaved: boolean
   hasError: boolean
 }
 
@@ -33,11 +36,25 @@ export const fieldColumns: GridColDef<FieldRow>[] = [
         >
           {row.name || 'Untitled field'}
         </Box>
+        {row.unsaved && (
+          <Box component="span" sx={{ color: 'warning.main', fontSize: 'body2.fontSize', flexShrink: 0 }}>
+            Unsaved
+          </Box>
+        )}
         {row.hasError && <ErrorOutlineIcon color="error" fontSize="small" titleAccess="Needs attention" />}
       </Box>
     ),
   },
-  { field: 'type', headerName: 'Type', type: 'singleSelect', valueOptions: [...FIELD_TYPES], width: 110 },
+  {
+    field: 'type',
+    headerName: 'Type',
+    type: 'singleSelect',
+    valueOptions: [...FIELD_TYPES],
+    width: 130,
+    // Strings show their limit: "string · 255", or "string · long" when unrestricted.
+    renderCell: ({ row }) =>
+      row.type === 'string' ? `string · ${row.maxLength === null ? 'long' : row.maxLength}` : row.type,
+  },
   {
     field: 'required',
     headerName: 'Required',

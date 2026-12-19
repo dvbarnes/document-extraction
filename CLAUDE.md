@@ -128,9 +128,12 @@ reference implementation.
   URL.
 - **Memoize model props** such as `sortModel`. A new array on every render
   looks like a change to the grid and sends it back to the first page.
-- **Cursor paging:** pass `rowCount={-1}` with `paginationMeta={{ hasNextPage }}`,
-  keep a stack of cursors, and use `placeholderData: keepPreviousData` in the
-  query, so the grid doesn't reset the page while the next page loads.
+- **Cursor paging:** pass `rowCount={-1}` with `paginationMeta={{ hasNextPage }}`
+  while there are more pages, and the real total (`page * pageSize + rows`) on
+  the last page: with `-1` alone, "next page" stays enabled in the browser
+  (likely React StrictMode in dev) even though jsdom tests show it disabled. Keep a stack of
+  cursors, and use `placeholderData: keepPreviousData` in the query, so the grid
+  doesn't reset the page while the next page loads.
 - **The free tier allows one filter item at a time.** Several filters at once,
   header filters and similar features need DataGrid Pro, a paid license. That
   is the user's decision, so ask; don't work around it.

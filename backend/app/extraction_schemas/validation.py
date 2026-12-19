@@ -10,6 +10,10 @@ versions. Clients send it back for existing fields and omit it for new ones.
 Initial scalar type set (to be agreed with the extraction validator): ``string``,
 ``integer``, ``decimal``, ``boolean``, ``date``. Repeating tables and line items
 are out of scope for the first release.
+
+A ``string`` field may have a ``max_length``: the most characters an extracted
+value may have. A string without one is unrestricted (long text). Other types
+never have one. The definition stores ``max_length`` only when it is set.
 """
 
 import uuid
@@ -18,9 +22,12 @@ from typing import Any
 
 FORMAT_VERSION = 1
 FIELD_TYPES = ("string", "integer", "decimal", "boolean", "date")
+MAX_NAME = 50
 MAX_FIELDS = 100
 MAX_DISPLAY_NAME = 50
 MAX_INSTRUCTIONS = 500
+# Upper bound for a string field's own max_length.
+MAX_TEXT_LIMIT = 10_000
 
 
 @dataclass(frozen=True)
@@ -89,6 +96,28 @@ def validate_fields(
                     f"Type must be one of: {', '.join(FIELD_TYPES)}.",
                 )
             )
+        max_length = field.get("max_length")
+        if max_length is not None:
+            if field_type != "string":
+                errors.append(
+                    FieldError(
+                        f"{base}.max_length",
+                        "invalid_max_length",
+                        "Only string fields can have a maximum length.",
+                    )
+                )
+            elif (
+                not isinstance(max_length, int)
+                or isinstance(max_length, bool)
+                or not 1 <= max_length <= MAX_TEXT_LIMIT
+            ):
+                errors.append(
+                    FieldError(
+                        f"{base}.max_length",
+                        "invalid_max_length",
+                        f"Enter a whole number from 1 to {MAX_TEXT_LIMIT:,}.",
+                    )
+                )
     return errors
 
 
@@ -96,9 +125,14 @@ def field_ids(definition: dict[str, Any]) -> frozenset[str]:
     return frozenset(f["id"] for f in definition["fields"])
 
 
+def _stored_field(field: dict[str, Any]) -> dict[str, Any]:
+    stored = {**field, "id": field.get("id") or str(uuid.uuid4())}
+    # Unrestricted strings store no limit, so older definitions stay canonical.
+    if stored.get("max_length") is None:
+        stored.pop("max_length", None)
+    return stored
+
+
 def build_definition(fields: list[dict[str, Any]]) -> dict[str, Any]:
     """The stored definition. New fields (no ``id``) get a fresh UUID here."""
-    return {
-        "format_version": FORMAT_VERSION,
-        "fields": [{**field, "id": field.get("id") or str(uuid.uuid4())} for field in fields],
-    }
+    return {"format_version": FORMAT_VERSION, "fields": [_stored_field(f) for f in fields]}

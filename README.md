@@ -328,8 +328,13 @@ Anything the caller may not access, including a write by a `reviewer` or
 **Contract decisions**
 
 - A version's `definition` (JSONB) is `{"format_version": 1, "fields": [...]}`.
-  Each field has `id`, `display_name`, `instructions`, `type` and `required`.
-  Field order is kept.
+  Each field has `id`, `display_name`, `instructions`, `type` and `required`,
+  and a `string` field may have `max_length`. Field order is kept.
+- **String length.** `max_length` is the most characters an extracted value
+  may have, from 1 to 10,000. A string without one is unrestricted long text.
+  The definition stores `max_length` only when it is set, and responses return
+  `null` for fields without one. Other types can't have it
+  (`invalid_max_length`).
 - **Field `id` is a UUID owned by the server.** It is assigned when a field is
   first saved and never changes, so renaming a field or changing its settings
   keeps its identity across versions. Extraction results (`field_results.field_key`)
@@ -340,12 +345,13 @@ Anything the caller may not access, including a write by a `reviewer` or
 - **Initial scalar types** (to be agreed with whoever owns the extraction
   validator): `string`, `integer`, `decimal`, `boolean`, `date`. Repeating
   tables and line items are out of scope.
-- At most 100 fields per schema. `display_name` is required (at most 50
+- A schema `name` is required, at most 50 characters, and unique in its
+  project. At most 100 fields per schema. `display_name` is required (at most 50
   characters); `instructions` is optional, at most 500 characters.
 - A `422` has `detail: {code: "validation_failed", message, errors: [{path, code, message}]}`
   with paths such as `fields[2].display_name`. Codes: `required`,
-  `unknown_field_id`, `duplicate_field_id`, `invalid_type`, `too_long`,
-  `too_many_fields`. Validation runs before any write,
+  `unknown_field_id`, `duplicate_field_id`, `invalid_type`, `invalid_max_length`,
+  `too_long`, `too_many_fields`. Validation runs before any write,
   so a failed request writes nothing.
 - An edit appends version N+1 and an audit event (`schema.created`,
   `schema.version_created`, `schema.renamed`) in one transaction, holding a row

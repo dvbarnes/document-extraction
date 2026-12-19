@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.auth import get_current_user_id
 from app.db import get_session
 from app.extraction_schemas import service
-from app.extraction_schemas.validation import FieldError
+from app.extraction_schemas.validation import MAX_NAME, FieldError
 
 router = APIRouter(prefix="/projects/{project_id}/schemas", tags=["schemas"])
 
@@ -44,6 +44,8 @@ class FieldInput(BaseModel):
     instructions: str = Field(default="", max_length=10000)
     type: str = Field(max_length=50)
     required: bool = False
+    # Strings only: the most characters a value may have. None means unrestricted.
+    max_length: int | None = None
 
 
 class FieldView(FieldInput):
@@ -133,6 +135,8 @@ def _schema(row: service.SchemaRow) -> SchemaView:
 def _name_errors(name: str) -> list[FieldError]:
     if not name.strip():
         return [FieldError("name", "required", "Enter a name.")]
+    if len(name) > MAX_NAME:
+        return [FieldError("name", "too_long", f"At most {MAX_NAME} characters.")]
     return []
 
 

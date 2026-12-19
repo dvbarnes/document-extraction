@@ -27,6 +27,7 @@ function schema(overrides: Partial<Schema> = {}): Schema {
           instructions: '',
           type: 'decimal',
           required: true,
+          max_length: null,
         },
       ],
     },
@@ -40,6 +41,7 @@ describe('validateDraft', () => {
     instructions: '',
     type: 'string',
     required: false,
+    max_length: null,
   }
 
   it('accepts a valid draft', () => {
@@ -52,6 +54,11 @@ describe('validateDraft', () => {
     expect(errors['fields[1].display_name']).toBeDefined()
   })
 
+  it('limits schema names to 50 characters', () => {
+    expect(validateDraft({ name: 'n'.repeat(50), fields: [] })).toEqual({})
+    expect(validateDraft({ name: 'n'.repeat(51), fields: [] }).name).toBe('At most 50 characters.')
+  })
+
   it('limits display names to 50 characters', () => {
     expect(validateDraft({ name: 'X', fields: [{ ...field, display_name: 'y'.repeat(50) }] })).toEqual({})
     const errors = validateDraft({ name: 'X', fields: [{ ...field, display_name: 'y'.repeat(51) }] })
@@ -62,6 +69,20 @@ describe('validateDraft', () => {
     expect(validateDraft({ name: 'X', fields: [{ ...field, instructions: 'x'.repeat(500) }] })).toEqual({})
     const errors = validateDraft({ name: 'X', fields: [{ ...field, instructions: 'x'.repeat(501) }] })
     expect(errors['fields[0].instructions']).toMatch(/500/)
+  })
+
+  it('allows a max length from 1 to 10,000 on strings only', () => {
+    expect(validateDraft({ name: 'X', fields: [{ ...field, max_length: 1 }] })).toEqual({})
+    expect(validateDraft({ name: 'X', fields: [{ ...field, max_length: 10_000 }] })).toEqual({})
+    expect(validateDraft({ name: 'X', fields: [{ ...field, max_length: 0 }] })['fields[0].max_length']).toMatch(
+      /1 to 10,000/,
+    )
+    expect(
+      validateDraft({ name: 'X', fields: [{ ...field, max_length: 10_001 }] })['fields[0].max_length'],
+    ).toBeDefined()
+    expect(
+      validateDraft({ name: 'X', fields: [{ ...field, type: 'date', max_length: 5 }] })['fields[0].max_length'],
+    ).toMatch(/Only string fields/)
   })
 
   it('allows two fields with the same display name', () => {
@@ -113,6 +134,8 @@ describe('schema list', () => {
     renderApp(`/projects/${p.id}/schemas`)
     await screen.findByRole('grid', { name: 'Schemas' })
     expect(listCalls(fetchMock).at(-1)?.searchParams.get('sort')).toBe('updated_at')
+    // One page only: there is no next page to go to.
+    expect(screen.getByRole('button', { name: /next page/i })).toBeDisabled()
 
     await userEvent.click(within(header('Fields')).getByText('Fields'))
     await waitFor(() => expect(listCalls(fetchMock).at(-1)?.searchParams.get('sort')).toBe('fields'))
@@ -227,116 +250,7 @@ describe('deleting a schema', () => {
 })
 
 describe('schema editor', () => {
-  it('loads a saved schema into the form', async () => {
-    mockApi((url) => (url.pathname === `${SCHEMAS}/s1` ? json(200, schema()) : json(200, p)))
-    renderApp(`/projects/${p.id}/schemas/s1`)
-    expect(await screen.findByLabelText('Display name of field 1')).toHaveValue('Total')
-    expect(screen.getByLabelText('Display name of field 1')).toHaveAttribute('maxLength', '50')
-    // The field's id is the system's; there is nothing for the user to type.
-    expect(screen.queryByLabelText(/Key of field/)).not.toBeInTheDocument()
-  })
-
-  it('edits instructions in a multi-line box capped at 500 characters, with a count', async () => {
-    mockApi((url) => (url.pathname === `${SCHEMAS}/s1` ? json(200, schema()) : json(200, p)))
-    renderApp(`/projects/${p.id}/schemas/s1`)
-    const box = await screen.findByLabelText('Instructions of field 1')
-    expect(box.tagName).toBe('TEXTAREA')
-    expect(box).toHaveAttribute('maxLength', '500')
-    expect(screen.getByText('0/500')).toBeInTheDocument()
-    await userEvent.type(box, 'Grand total')
-    expect(screen.getByText('11/500')).toBeInTheDocument()
-  })
-
-  it('shows the empty state for a new schema', async () => {
-    mockApi(() => json(200, p))
-    renderApp(`/projects/${p.id}/schemas/new`)
-    expect(await screen.findByText(/no fields yet/)).toBeInTheDocument()
-  })
-
-  it('blocks saving an invalid form and sends nothing', async () => {
-    const fetchMock = mockApi(() => json(200, p))
-    renderApp(`/projects/${p.id}/schemas/new`)
-    await userEvent.type(await screen.findByLabelText(/Schema name/), 'Invoice')
-    await userEvent.click(screen.getByRole('button', { name: 'Add field' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(await screen.findByText('Enter a display name.')).toBeInTheDocument()
-    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
-  })
-
-  it('sends new fields without an id', async () => {
-    const fetchMock = mockApi((url, init) => {
-      if (init?.method === 'POST' || url.pathname === `${SCHEMAS}/s1`) return json(200, schema())
-      return json(200, p)
-    })
-    renderApp(`/projects/${p.id}/schemas/new`)
-    await userEvent.type(await screen.findByLabelText(/Schema name/), 'Invoice')
-    await userEvent.click(screen.getByRole('button', { name: 'Add field' }))
-    await userEvent.type(screen.getByLabelText('Display name of field 1'), 'Total')
-    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-    // After saving, the editor opens the new schema.
-    expect(await screen.findByRole('heading', { name: 'Invoice' })).toBeInTheDocument()
-    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
-    const body = JSON.parse(String(post?.[1]?.body)) as { fields: Record<string, unknown>[] }
-    expect(body.fields[0]).not.toHaveProperty('id')
-    expect(body.fields[0]).toMatchObject({ display_name: 'Total' })
-  })
-
-  it('keeps the edits and shows the message when saving fails', async () => {
-    mockApi((_url, init) => {
-      if (init?.method === 'POST') return json(500, { detail: 'boom' })
-      return json(200, p)
-    })
-    renderApp(`/projects/${p.id}/schemas/new`)
-    await userEvent.type(await screen.findByLabelText(/Schema name/), 'Invoice')
-    await userEvent.click(screen.getByRole('button', { name: 'Add field' }))
-    await userEvent.type(screen.getByLabelText('Display name of field 1'), 'A')
-    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(await screen.findByText(/Request failed with status 500/)).toBeInTheDocument()
-    expect(screen.getByLabelText('Display name of field 1')).toHaveValue('A')
-    expect(screen.getByLabelText(/Schema name/)).toHaveValue('Invoice')
-  })
-
-  it('shows server field errors next to the field', async () => {
-    mockApi((url, init) => {
-      if (init?.method === 'PUT') {
-        return json(422, {
-          detail: {
-            code: 'validation_failed',
-            message: 'The schema is not valid.',
-            errors: [{ path: 'fields[0].instructions', code: 'too_long', message: 'Server says no.' }],
-          },
-        })
-      }
-      return url.pathname === `${SCHEMAS}/s1` ? json(200, schema()) : json(200, p)
-    })
-    renderApp(`/projects/${p.id}/schemas/s1`)
-    await userEvent.type(await screen.findByLabelText('Instructions of field 1'), 'x')
-    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(await screen.findByText('Server says no.')).toBeInTheDocument()
-    expect(screen.getByText(/Nothing was saved/)).toBeInTheDocument()
-  })
-
-  it('sends the base version when saving an edit', async () => {
-    const fetchMock = mockApi((url, init) => {
-      if (init?.method === 'PUT') {
-        const saved = schema()
-        saved.latest_version = { ...saved.latest_version, id: 'v2', version_number: 2 }
-        return json(200, saved)
-      }
-      return url.pathname === `${SCHEMAS}/s1` ? json(200, schema()) : json(200, p)
-    })
-    renderApp(`/projects/${p.id}/schemas/s1`)
-    await userEvent.type(await screen.findByLabelText('Instructions of field 1'), 'x')
-    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(await screen.findByText('Saved as version 2.')).toBeInTheDocument()
-    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')
-    const body = JSON.parse(String(put?.[1]?.body)) as { fields: { id?: string }[] }
-    expect(body).toMatchObject({ base_version_number: 1, name: 'Invoice' })
-    // An existing field goes back with its id, so the server keeps its identity.
-    expect(body.fields[0].id).toBe('11111111-1111-4111-8111-111111111111')
-  })
-
-  function twoFields() {
+  function twoFields(): Schema {
     const two = schema()
     two.latest_version.fields = [
       ...two.latest_version.fields,
@@ -346,78 +260,280 @@ describe('schema editor', () => {
         instructions: '',
         type: 'date',
         required: false,
+        max_length: null,
       },
     ]
     return two
   }
 
-  it('lists the fields and edits one at a time in the side panel', async () => {
-    mockApi((url) => (url.pathname === `${SCHEMAS}/s1` ? json(200, twoFields()) : json(200, p)))
+  type Put = { base_version_number: number; name?: string; fields: (FieldDraft & { id?: string })[] }
+
+  /** A fake API that applies each PUT as the next version, like the real server. */
+  function server(initial: Schema, respond?: (body: Put) => Response | undefined) {
+    let current = initial
+    let created = 0
+    const puts: Put[] = []
+    const fetchMock = mockApi((url, init) => {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Put
+        puts.push(body)
+        const override = respond?.(body)
+        if (override) return override
+        const version = current.latest_version.version_number + 1
+        current = {
+          ...current,
+          name: body.name ?? current.name,
+          latest_version: {
+            ...current.latest_version,
+            id: `v${version}`,
+            version_number: version,
+            fields: body.fields.map((f) => ({ ...f, id: f.id ?? `created-${++created}` })),
+          },
+        }
+        return json(200, current)
+      }
+      return url.pathname === `${SCHEMAS}/s1` ? json(200, current) : json(200, p)
+    })
+    return { puts, fetchMock }
+  }
+
+  const grid = () => screen.getByRole('grid', { name: 'Fields' })
+  const saveField = () => screen.getByRole('button', { name: 'Save field' })
+
+  it('loads a saved schema into the form', async () => {
+    server(schema())
     renderApp(`/projects/${p.id}/schemas/s1`)
-    const grid = await screen.findByRole('grid', { name: 'Fields' })
-    expect(within(grid).getByText('Due date')).toBeInTheDocument()
-    // The first field is open; the panel shows only one field.
+    expect(await screen.findByLabelText('Display name of field 1')).toHaveValue('Total')
+    expect(screen.getByLabelText('Display name of field 1')).toHaveAttribute('maxLength', '50')
+    // The field's id is the system's; there is nothing for the user to type.
+    expect(screen.queryByLabelText(/Key of field/)).not.toBeInTheDocument()
+    // Nothing to save until something changes.
+    expect(saveField()).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+    // Fields can't be reordered.
+    expect(screen.queryByRole('button', { name: /Move field/ })).not.toBeInTheDocument()
+  })
+
+  it('edits instructions in a multi-line box capped at 500 characters, with a count', async () => {
+    server(schema())
+    renderApp(`/projects/${p.id}/schemas/s1`)
+    const box = await screen.findByLabelText('Instructions of field 1')
+    expect(box.tagName).toBe('TEXTAREA')
+    expect(box).toHaveAttribute('maxLength', '500')
+    expect(screen.getByText('0/500')).toBeInTheDocument()
+    await userEvent.type(box, 'Grand total')
+    expect(screen.getByText('11/500')).toBeInTheDocument()
+  })
+
+  it('creates a new schema from its name, then opens it to add fields', async () => {
+    const fetchMock = mockApi((url, init) => {
+      if (init?.method === 'POST' || url.pathname === `${SCHEMAS}/s1`) return json(200, schema())
+      return json(200, p)
+    })
+    renderApp(`/projects/${p.id}/schemas/new`)
+    expect(await screen.findByText(/Name the schema to create it/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add field' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Create schema' }))
+    expect(await screen.findByText('Enter a name.')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
+
+    await userEvent.type(screen.getByLabelText(/Schema name/), '  Invoice ')
+    await userEvent.click(screen.getByRole('button', { name: 'Create schema' }))
+    // After creating, the editor opens the new schema.
+    expect(await screen.findByRole('heading', { name: 'Invoice' })).toBeInTheDocument()
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ name: 'Invoice', fields: [] })
+  })
+
+  it('caps the schema name at 50 characters and shows a counter', async () => {
+    mockApi(() => json(200, p))
+    renderApp(`/projects/${p.id}/schemas/new`)
+    const input = await screen.findByLabelText(/Schema name/)
+    expect(input).toHaveAttribute('maxLength', '50')
+    expect(screen.getByText('0/50')).toBeInTheDocument()
+    await userEvent.type(input, 'Invoice')
+    expect(screen.getByText('7/50')).toBeInTheDocument()
+  })
+
+  it('saves one field as a new version and leaves the others as saved', async () => {
+    const { puts } = server(twoFields())
+    renderApp(`/projects/${p.id}/schemas/s1`)
+    await userEvent.type(await screen.findByLabelText('Instructions of field 1'), 'Grand total')
+    expect(within(grid()).getByText('Unsaved')).toBeInTheDocument()
+    await userEvent.click(saveField())
+    expect(await screen.findByText('Saved as version 2.')).toBeInTheDocument()
+    expect(puts).toHaveLength(1)
+    expect(puts[0].base_version_number).toBe(1)
+    expect(puts[0].name).toBe('Invoice')
+    expect(puts[0].fields.map((f) => [f.id, f.instructions])).toEqual([
+      ['11111111-1111-4111-8111-111111111111', 'Grand total'],
+      ['22222222-2222-4222-8222-222222222222', ''],
+    ])
+    expect(within(grid()).queryByText('Unsaved')).not.toBeInTheDocument()
+    expect(saveField()).toBeDisabled()
+  })
+
+  it('keeps unsaved edits per field and saves only the open one', async () => {
+    const { puts } = server(twoFields())
+    renderApp(`/projects/${p.id}/schemas/s1`)
+    await userEvent.type(await screen.findByLabelText('Instructions of field 1'), 'draft')
+    await userEvent.click(within(grid()).getByText('Due date'))
+    await userEvent.click(screen.getByLabelText('Required'))
+    await userEvent.click(saveField())
+    await screen.findByText('Saved as version 2.')
+    // Field 1 went out as saved; its draft stays in the editor.
+    expect(puts[0].fields[0].instructions).toBe('')
+    expect(puts[0].fields[1].required).toBe(true)
+    expect(within(grid()).getAllByText('Unsaved')).toHaveLength(1)
+    await userEvent.click(within(grid()).getByText('Total'))
+    expect(screen.getByLabelText('Instructions of field 1')).toHaveValue('draft')
+  })
+
+  it('cancels a field back to its saved value', async () => {
+    server(schema())
+    renderApp(`/projects/${p.id}/schemas/s1`)
+    const name = await screen.findByLabelText('Display name of field 1')
+    await userEvent.type(name, ' due')
+    const panel = screen.getByRole('region', { name: 'Field 1' })
+    await userEvent.click(within(panel).getByRole('button', { name: 'Cancel' }))
     expect(screen.getByLabelText('Display name of field 1')).toHaveValue('Total')
+    expect(within(grid()).queryByText('Unsaved')).not.toBeInTheDocument()
+    // Typing back to the saved value also leaves nothing to save.
+    await userEvent.type(screen.getByLabelText('Display name of field 1'), 'x{Backspace}')
+    expect(saveField()).toBeDisabled()
+  })
+
+  it('adds a field as a draft and saves it without an id', async () => {
+    const { puts } = server(schema())
+    renderApp(`/projects/${p.id}/schemas/s1`)
+    await screen.findByLabelText('Display name of field 1')
+    await userEvent.click(screen.getByRole('button', { name: 'Add field' }))
+    expect(screen.getByLabelText('Display name of field 2')).toHaveValue('')
+    await userEvent.click(saveField())
+    expect(await screen.findByText('Enter a display name.')).toBeInTheDocument()
+    expect(puts).toHaveLength(0)
+
+    await userEvent.type(screen.getByLabelText('Display name of field 2'), 'Code')
+    const limit = screen.getByLabelText('Character limit of field 2')
+    expect(within(grid()).getByText('string · long')).toBeInTheDocument()
+    // Only digits are kept.
+    await userEvent.type(limit, '1a2')
+    expect(limit).toHaveValue('12')
+    await userEvent.click(saveField())
+    expect(await screen.findByText('Saved as version 2.')).toBeInTheDocument()
+    expect(puts[0].fields[1]).not.toHaveProperty('id')
+    expect(puts[0].fields[1]).toMatchObject({ display_name: 'Code', max_length: 12 })
+    // The panel stays on the new field, now saved.
+    expect(screen.getByLabelText('Display name of field 2')).toHaveValue('Code')
+    expect(within(grid()).getByText('string · 12')).toBeInTheDocument()
+    expect(within(grid()).queryByText('Unsaved')).not.toBeInTheDocument()
+  })
+
+  it('discards a new field and clears the limit for other types', async () => {
+    const { puts } = server(schema())
+    renderApp(`/projects/${p.id}/schemas/s1`)
+    await screen.findByLabelText('Display name of field 1')
+    await userEvent.click(screen.getByRole('button', { name: 'Add field' }))
+    await userEvent.type(screen.getByLabelText('Character limit of field 2'), '5')
+    await userEvent.click(screen.getByLabelText('Type of field 2'))
+    await userEvent.click(await screen.findByRole('option', { name: 'date' }))
+    expect(screen.queryByLabelText('Character limit of field 2')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Discard' }))
     expect(screen.queryByLabelText('Display name of field 2')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Display name of field 1')).toHaveValue('Total')
+    expect(puts).toHaveLength(0)
+  })
 
-    await userEvent.click(within(grid).getByText('Due date'))
-    expect(screen.getByLabelText('Display name of field 2')).toHaveValue('Due date')
+  it('blocks a max length of 0', async () => {
+    const { puts } = server(schema())
+    renderApp(`/projects/${p.id}/schemas/s1`)
+    await screen.findByLabelText('Display name of field 1')
+    await userEvent.click(screen.getByRole('button', { name: 'Add field' }))
+    await userEvent.type(screen.getByLabelText('Display name of field 2'), 'Code')
+    await userEvent.type(screen.getByLabelText('Character limit of field 2'), '0')
+    await userEvent.click(saveField())
+    expect(await screen.findByText('Enter a whole number from 1 to 10,000.')).toBeInTheDocument()
+    expect(within(grid()).getByTitle('Needs attention')).toBeInTheDocument()
+    expect(puts).toHaveLength(0)
+  })
 
-    // Moving a field keeps the panel on it.
-    await userEvent.click(screen.getByRole('button', { name: 'Move field 2 up' }))
+  it('shows server field errors next to the field', async () => {
+    server(twoFields(), () =>
+      json(422, {
+        detail: {
+          code: 'validation_failed',
+          message: 'The schema is not valid.',
+          errors: [{ path: 'fields[1].instructions', code: 'too_long', message: 'Server says no.' }],
+        },
+      }),
+    )
+    renderApp(`/projects/${p.id}/schemas/s1`)
+    await screen.findByLabelText('Display name of field 1')
+    await userEvent.click(within(grid()).getByText('Due date'))
+    await userEvent.type(screen.getByLabelText('Instructions of field 2'), 'x')
+    await userEvent.click(saveField())
+    expect(await screen.findByText('Server says no.')).toBeInTheDocument()
+    expect(screen.getByText(/Nothing was saved/)).toBeInTheDocument()
+  })
+
+  it('keeps the edit and shows the message when saving fails', async () => {
+    server(schema(), () => json(500, { detail: 'boom' }))
+    renderApp(`/projects/${p.id}/schemas/s1`)
+    await userEvent.type(await screen.findByLabelText('Instructions of field 1'), 'x')
+    await userEvent.click(saveField())
+    expect(await screen.findByText(/Request failed with status 500/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Instructions of field 1')).toHaveValue('x')
+    expect(within(grid()).getByText('Unsaved')).toBeInTheDocument()
+  })
+
+  it('removes a field after confirmation', async () => {
+    const { puts } = server(twoFields())
+    renderApp(`/projects/${p.id}/schemas/s1`)
+    await screen.findByLabelText('Display name of field 1')
+    await userEvent.click(screen.getByRole('button', { name: 'Remove field 1' }))
+    const dialog = screen.getByRole('dialog', { name: 'Remove field?' })
+    expect(dialog).toHaveTextContent('“Total” will be removed and the schema saved as version 2')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    expect(await screen.findByText('Saved as version 2.')).toBeInTheDocument()
+    expect(puts[0].fields.map((f) => f.display_name)).toEqual(['Due date'])
     expect(screen.getByLabelText('Display name of field 1')).toHaveValue('Due date')
-    expect(within(grid).getAllByRole('row')[1]).toHaveTextContent('Due date')
+  })
+
+  it('renames the schema with its own save', async () => {
+    const { puts } = server(schema())
+    renderApp(`/projects/${p.id}/schemas/s1`)
+    const input = await screen.findByLabelText(/Schema name/)
+    expect(screen.getByRole('button', { name: 'Save name' })).toBeDisabled()
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Bill')
+    await userEvent.click(screen.getByRole('button', { name: 'Save name' }))
+    expect(await screen.findByRole('heading', { name: 'Bill' })).toBeInTheDocument()
+    expect(puts[0]).toMatchObject({ base_version_number: 1, name: 'Bill' })
+    expect(puts[0].fields[0].id).toBe('11111111-1111-4111-8111-111111111111')
   })
 
   it('sorts the list without reordering the fields', async () => {
-    const fetchMock = mockApi((url, init) => {
-      if (init?.method === 'PUT') return json(200, twoFields())
-      return url.pathname === `${SCHEMAS}/s1` ? json(200, twoFields()) : json(200, p)
-    })
+    server(twoFields())
     renderApp(`/projects/${p.id}/schemas/s1`)
-    const grid = await screen.findByRole('grid', { name: 'Fields' })
-    await userEvent.click(within(within(grid).getByRole('columnheader', { name: /^Name/ })).getByText('Name'))
-    const rows = within(grid).getAllByRole('row')
+    await screen.findByLabelText('Display name of field 1')
+    await userEvent.click(within(within(grid()).getByRole('columnheader', { name: /^Name/ })).getByText('Name'))
+    const rows = within(grid()).getAllByRole('row')
     expect(rows[1]).toHaveTextContent('Due date')
     expect(rows[2]).toHaveTextContent('Total')
-
-    // While sorted, positions keep their saved numbers and moving is off.
+    // While sorted, positions keep their saved numbers.
     expect(rows[1]).toHaveTextContent(/^2/)
-    expect(screen.getByRole('button', { name: 'Move field 1 down' })).toBeDisabled()
-    expect(screen.getByText('Clear sorting and filters to reorder.')).toBeInTheDocument()
-
-    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await screen.findByText(/Saved as version/)
-    const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')
-    const body = JSON.parse(String(put?.[1]?.body)) as { fields: { display_name: string }[] }
-    expect(body.fields.map((f) => f.display_name)).toEqual(['Total', 'Due date'])
   })
 
   it('filters the list from the column menu', async () => {
-    mockApi((url) => (url.pathname === `${SCHEMAS}/s1` ? json(200, twoFields()) : json(200, p)))
+    server(twoFields())
     renderApp(`/projects/${p.id}/schemas/s1`)
-    const grid = await screen.findByRole('grid', { name: 'Fields' })
-    await userEvent.click(within(grid).getByLabelText('Name column menu'))
+    await screen.findByLabelText('Display name of field 1')
+    await userEvent.click(within(grid()).getByLabelText('Name column menu'))
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Filter' }))
     const panel = await screen.findByRole('dialog', { name: 'Show filters' })
     await userEvent.type(within(panel).getByRole('textbox', { name: 'Value' }), 'due')
-    await waitFor(() => expect(within(grid).queryByText('Total')).not.toBeInTheDocument())
-    expect(within(grid).getByText('Due date')).toBeInTheDocument()
-  })
-
-  it('opens the new field and, on a failed check, the first field with an error', async () => {
-    mockApi((url) => (url.pathname === `${SCHEMAS}/s1` ? json(200, schema()) : json(200, p)))
-    renderApp(`/projects/${p.id}/schemas/s1`)
-    const grid = await screen.findByRole('grid', { name: 'Fields' })
-    await userEvent.click(screen.getByRole('button', { name: 'Add field' }))
-    expect(screen.getByLabelText('Display name of field 2')).toHaveValue('')
-
-    await userEvent.click(within(grid).getByText('Total'))
-    expect(screen.getByLabelText('Display name of field 1')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(await screen.findByText('Enter a display name.')).toBeInTheDocument()
-    expect(screen.getByLabelText('Display name of field 2')).toBeInTheDocument()
-    expect(within(grid).getByTitle('Needs attention')).toBeInTheDocument()
+    await waitFor(() => expect(within(grid()).queryByText('Total')).not.toBeInTheDocument())
+    expect(within(grid()).getByText('Due date')).toBeInTheDocument()
   })
 
   it('is read-only for viewers', async () => {
@@ -426,6 +542,8 @@ describe('schema editor', () => {
     )
     renderApp(`/projects/${p.id}/schemas/s1`)
     expect(await screen.findByLabelText('Display name of field 1')).toBeDisabled()
-    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+    for (const name of ['Save field', 'Add field', 'Save name', 'Remove field 1']) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+    }
   })
 })

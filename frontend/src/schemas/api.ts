@@ -10,6 +10,8 @@ export type SchemaField = {
   instructions: string
   type: FieldType
   required: boolean
+  /** Strings only: the most characters a value may have. `null` means unrestricted (long text). */
+  max_length: number | null
 }
 
 export type SchemaVersion = {

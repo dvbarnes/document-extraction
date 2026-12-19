@@ -2,9 +2,12 @@ import type { SchemaDraft } from './api'
 
 export type FormErrors = Record<string, string>
 
+export const MAX_NAME = 50
 export const MAX_FIELDS = 100
 export const MAX_DISPLAY_NAME = 50
 export const MAX_INSTRUCTIONS = 500
+/** Upper bound for a string field's own maximum length. */
+export const MAX_TEXT_LIMIT = 10_000
 
 /**
  * Client-side mirror of the server's rules, so most mistakes are caught before
@@ -14,6 +17,7 @@ export const MAX_INSTRUCTIONS = 500
 export function validateDraft(draft: SchemaDraft): FormErrors {
   const errors: FormErrors = {}
   if (!draft.name.trim()) errors.name = 'Enter a name.'
+  else if (draft.name.length > MAX_NAME) errors.name = `At most ${MAX_NAME} characters.`
   if (draft.fields.length > MAX_FIELDS) errors.fields = `A schema can have at most ${MAX_FIELDS} fields.`
   draft.fields.forEach((field, i) => {
     const at = (name: string) => `fields[${i}].${name}`
@@ -24,15 +28,12 @@ export function validateDraft(draft: SchemaDraft): FormErrors {
     if (field.instructions.length > MAX_INSTRUCTIONS) {
       errors[at('instructions')] = `At most ${MAX_INSTRUCTIONS} characters.`
     }
+    if (field.max_length !== null) {
+      if (field.type !== 'string') errors[at('max_length')] = 'Only string fields can have a maximum length.'
+      else if (!Number.isInteger(field.max_length) || field.max_length < 1 || field.max_length > MAX_TEXT_LIMIT) {
+        errors[at('max_length')] = `Enter a whole number from 1 to ${MAX_TEXT_LIMIT.toLocaleString('en-US')}.`
+      }
+    }
   })
   return errors
-}
-
-/** Turn the server's field errors into the same shape as `validateDraft`. */
-export function fromServerErrors(errors: { path: string; message: string }[]): FormErrors {
-  const result: FormErrors = {}
-  for (const error of errors) {
-    result[error.path] = result[error.path] ? `${result[error.path]} ${error.message}` : error.message
-  }
-  return result
 }
