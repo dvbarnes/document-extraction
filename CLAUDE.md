@@ -20,6 +20,17 @@ check the code if something here looks stale.
   `ReviewRevision`) and `AuditEvent` are **append-only**. Add a new row with the
   next `version_number` or `revision_number` (starting at 1). Never update or
   delete the old one.
+- An **extraction schema** is a project's template of fields to extract (for
+  example "Invoice" or "Contract"). Documents have no type and aren't linked to
+  a schema: whoever starts an extraction picks a schema version, and the
+  `ExtractionRun` records the exact `document_version_id` and
+  `schema_version_id` it used. One document can be run against several schemas.
+- **Identity is a server-generated UUID, never something users type.** This
+  includes items inside JSON, such as the `id` of each field in a schema
+  version's `definition`. Clients send the `id` back for existing items and
+  leave it out for new ones; the server assigns new ids and refuses ids that
+  aren't in the version being edited. Names users see (display names) can
+  change and don't have to be unique.
 
 ## Authentication status
 
@@ -36,6 +47,9 @@ check the code if something here looks stale.
   to return a fixed dev user id (that user must exist in `users`). **Never
   commit that change.** Check `git status` for `backend/app/auth.py` before
   committing.
+- Run the backend tests with that change set aside
+  (`git stash push -- backend/app/auth.py`, then `git stash pop`). Otherwise
+  the access tests fail: they expect `401` for anonymous requests.
 
 _Update this section when DVB-39 merges._
 
@@ -53,6 +67,10 @@ _Update this section when DVB-39 merges._
   Use an opaque cursor, not page numbers.
 - **Every write creates an `AuditEvent`** in the same transaction (see `_audit`
   in `uploads/service.py`). Use `actor_user_id=None` for system actions.
+- **Text limits are enforced in three places:** the input's `maxLength`, the
+  frontend's checks before saving, and the server, which answers
+  `422 validation_failed` with a `too_long` error on that field. The README
+  lists the limits.
 - Long work runs in Celery jobs; PostgreSQL holds the authoritative state and
   Redis is only the transport (see the README).
 
@@ -65,6 +83,13 @@ _Update this section when DVB-39 merges._
   `YYYY_MM_DD_HHMM-<revision>_<slug>.py`. Create them with Alembic, review the
   generated SQL, and keep one linear history. Models and migrations change
   together.
+- After switching to a branch with a new migration, run
+  `uv run alembic upgrade head` on your local database. Before switching back
+  to a branch without it, run `uv run alembic downgrade <that branch's head>`.
+- JSON stored in the database (such as schema definitions) is part of the data
+  model. While the branch that introduced a JSON shape is unmerged, fix local
+  rows by hand when the shape changes. Once it has merged, a change needs a
+  data migration or a new `format_version`.
 
 ## Frontend
 
@@ -75,6 +100,20 @@ The standard libraries are **MUI** (`@mui/material`, `@mui/icons-material`),
 
 - API calls live in typed `api.ts` modules and query hooks in `queries.ts`, one
   folder per feature (`src/projects/`, `src/documents/`), separate from components.
+- **Long text** uses a multi-line `TextField` (`multiline`, `minRows={3}`) with
+  `maxLength` and a counter (`12/500`) as its helper text. An error message
+  replaces the counter. See the instructions box in `src/schemas/SchemaForm.tsx`.
+- **Tests of a save that navigates** (for example to the new record's page)
+  must mock the request that page makes and wait for it to render. Don't rely
+  on the test finishing before the navigation.
+- **Before investigating a visual bug, do a full reload.** Vite's hot reload
+  keeps component state when an edit moves components around, which can leave
+  MUI fields drawn wrongly (for example the border running through a floating
+  label).
+- To check the UI visually, drive headless Chrome through the DevTools
+  protocol and take screenshots. Turn on `Emulation.setFocusEmulationEnabled`
+  and click with `Input.dispatchMouseEvent`: calling `element.focus()` alone
+  doesn't show focus styles in headless Chrome.
 - oxlint's `only-export-components` rule fails the lint step when a file
   defines a component and also exports something else. Put components in their
   own files.
@@ -89,9 +128,12 @@ reference implementation.
   URL.
 - **Memoize model props** such as `sortModel`. A new array on every render
   looks like a change to the grid and sends it back to the first page.
-- **Cursor paging:** pass `rowCount={-1}` with `paginationMeta={{ hasNextPage }}`,
-  keep a stack of cursors, and use `placeholderData: keepPreviousData` in the
-  query, so the grid doesn't reset the page while the next page loads.
+- **Cursor paging:** pass `rowCount={-1}` with `paginationMeta={{ hasNextPage }}`
+  while there are more pages, and the real total (`page * pageSize + rows`) on
+  the last page: with `-1` alone, "next page" stays enabled in the browser
+  (likely React StrictMode in dev) even though jsdom tests show it disabled. Keep a stack of
+  cursors, and use `placeholderData: keepPreviousData` in the query, so the grid
+  doesn't reset the page while the next page loads.
 - **The free tier allows one filter item at a time.** Several filters at once,
   header filters and similar features need DataGrid Pro, a paid license. That
   is the user's decision, so ask; don't work around it.
@@ -156,6 +198,15 @@ If a check fails or you could not run it, say so; never claim it passed.
   `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest`, and test
   them after merge.
 
+## Scope
+
+- **Don't build settings that nothing uses yet.** A schema's "allowed values"
+  were removed because no code read them and the editor couldn't say what they
+  did. Add an option together with the feature that uses it.
+- Data model choices that are hard to change later (identity, stored JSON
+  shapes, paid libraries) are the user's to approve. Explain the trade-off and
+  ask; don't decide them during implementation.
+
 ## Planning issues for a coding agent
 
 New Linear issues get a draft plan from `claude-plan.yml` that follows this
@@ -163,7 +214,8 @@ section. A person reviews it. An issue meant for an agent should include:
 
 - [ ] The goal and why, in terms of the existing vocabulary (workspace, not project).
 - [ ] The files or modules to change, checked against the code.
-- [ ] Data model changes, with the migration called out.
+- [ ] Data model changes, with the migration called out, including changes to
+      stored JSON.
 - [ ] Who may do it (roles) and what happens for inaccessible records.
 - [ ] The error codes, pagination and audit events involved.
 - [ ] Any dependency on authentication (DVB-39), with a blocked-by link, and

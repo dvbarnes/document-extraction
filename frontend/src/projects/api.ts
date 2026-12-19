@@ -16,17 +16,28 @@ export type NewProject = { name: string; description?: string | null }
 /** One FastAPI validation error entry (default 422 shape). */
 export type ValidationIssue = { loc: (string | number)[]; msg: string }
 
+export type FieldError = { path: string; code: string; message: string }
+
 export class ApiError extends Error {
   readonly status: number
   readonly code: string | null
   readonly issues: ValidationIssue[]
+  /** Field-specific errors from a `validation_failed` response. */
+  readonly fieldErrors: FieldError[]
 
-  constructor(status: number, code: string | null, message: string, issues: ValidationIssue[] = []) {
+  constructor(
+    status: number,
+    code: string | null,
+    message: string,
+    issues: ValidationIssue[] = [],
+    fieldErrors: FieldError[] = [],
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.issues = issues
+    this.fieldErrors = fieldErrors
   }
 }
 
@@ -42,19 +53,21 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let code: string | null = null
   let message = `Request failed with status ${response.status}`
   let issues: ValidationIssue[] = []
+  let fieldErrors: FieldError[] = []
   try {
     const body = (await response.json()) as { detail?: unknown }
     if (Array.isArray(body.detail)) {
       issues = body.detail as ValidationIssue[]
     } else if (body.detail && typeof body.detail === 'object') {
-      const detail = body.detail as { code?: string; message?: string }
+      const detail = body.detail as { code?: string; message?: string; errors?: FieldError[] }
       code = detail.code ?? null
+      fieldErrors = detail.errors ?? []
       message = detail.message ?? message
     }
   } catch {
     // The body was not JSON; keep the generic message.
   }
-  throw new ApiError(response.status, code, message, issues)
+  throw new ApiError(response.status, code, message, issues, fieldErrors)
 }
 
 export function listProjects(cursor: string | null, signal?: AbortSignal): Promise<ProjectPage> {

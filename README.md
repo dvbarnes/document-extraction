@@ -304,6 +304,62 @@ check is already enforced. Files are read fully into memory for validation and
 scanning, bounded by `UPLOAD_MAX_BYTES`. Audit events record initiation,
 release, rejection, expiry and download.
 
+## Extraction schemas
+
+A schema lists the fields to extract from a document. Schemas belong to a
+project. In the web app open a project and choose **Schemas**
+(`/projects/:projectId/schemas`).
+
+Endpoints under `/api/projects/{project_id}/schemas`. The user comes from
+`get_current_user_id`. Every role can read. Only `owner` and `admin` can write.
+Anything the caller may not access, including a write by a `reviewer` or
+`viewer`, is `404 not_found`.
+
+| Request | Result |
+| --- | --- |
+| `POST /` with `{name, fields}` | `201` schema with version 1. `409 schema_name_taken`. |
+| `GET /?q&sort&order&limit&cursor` | `{items: [{id, name, latest_version_number, field_count, updated_at}], next_cursor}`. `q` matches part of the name, ignoring case. `sort` is `updated_at` (default), `name`, `version` or `fields`; `order` defaults to `asc` for `name` and `desc` otherwise. A cursor only works with the `q`, `sort` and `order` that produced it (`422 invalid_cursor`). |
+| `GET /{schema_id}` | The schema with its latest version's fields |
+| `PUT /{schema_id}` with `{base_version_number, name?, fields}` | Saves a new version. `409 version_conflict` if `base_version_number` is not the latest. Saving unchanged fields creates no version. |
+| `DELETE /{schema_id}` | `204`. Permanently deletes the schema and all its versions. `409 schema_in_use` if any extraction run used one of its versions. |
+| `GET /{schema_id}/versions?limit&cursor` | Versions, newest first |
+| `GET /{schema_id}/versions/{n}` | One immutable version. Its `id` is the `schema_version_id` for runs. |
+
+**Contract decisions**
+
+- A version's `definition` (JSONB) is `{"format_version": 1, "fields": [...]}`.
+  Each field has `id`, `display_name`, `instructions`, `type` and `required`,
+  and a `string` field may have `max_length`. Field order is kept.
+- **String length.** `max_length` is the most characters an extracted value
+  may have, from 1 to 10,000. A string without one is unrestricted long text.
+  The definition stores `max_length` only when it is set, and responses return
+  `null` for fields without one. Other types can't have it
+  (`invalid_max_length`).
+- **Field `id` is a UUID owned by the server.** It is assigned when a field is
+  first saved and never changes, so renaming a field or changing its settings
+  keeps its identity across versions. Extraction results (`field_results.field_key`)
+  and reviews refer to fields by this id. When saving, send each existing
+  field's `id` back and omit it for new fields. An `id` that is not in the
+  version being edited is `unknown_field_id`; the same `id` twice is
+  `duplicate_field_id`. Display names don't have to be unique.
+- **Initial scalar types** (to be agreed with whoever owns the extraction
+  validator): `string`, `integer`, `decimal`, `boolean`, `date`. Repeating
+  tables and line items are out of scope.
+- A schema `name` is required, at most 50 characters, and unique in its
+  project. At most 100 fields per schema. `display_name` is required (at most 50
+  characters); `instructions` is optional, at most 500 characters.
+- A `422` has `detail: {code: "validation_failed", message, errors: [{path, code, message}]}`
+  with paths such as `fields[2].display_name`. Codes: `required`,
+  `unknown_field_id`, `duplicate_field_id`, `invalid_type`, `invalid_max_length`,
+  `too_long`, `too_many_fields`. Validation runs before any write,
+  so a failed request writes nothing.
+- An edit appends version N+1 and an audit event (`schema.created`,
+  `schema.version_created`, `schema.renamed`) in one transaction, holding a row
+  lock so two edits cannot take the same number. Versions are never changed,
+  and a schema can only be deleted while no run has used it, so a run pinned
+  to a version always sees the same definition. Deleting writes a
+  `schema.deleted` audit event with the name and version count.
+
 ## Background jobs
 
 Extraction runs asynchronously. `POST /api/extraction-runs` inserts a `queued`
