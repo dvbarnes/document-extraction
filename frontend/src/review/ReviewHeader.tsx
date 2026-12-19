@@ -10,10 +10,10 @@ type Props = {
   busy: 'save' | 'approve' | null
   onSave: () => void
   onApprove: () => void
-  onRerun: () => void
+  onDiscard: () => void
 }
 
-export default function ReviewHeader({ projectId, review, dirtyCount, busy, onSave, onApprove, onRerun }: Props) {
+export default function ReviewHeader({ projectId, review, dirtyCount, busy, onSave, onApprove, onDiscard }: Props) {
   const run = review.run
   const rerunning = review.rerun?.status === 'queued' || review.rerun?.status === 'processing'
   const locked = !review.can_edit || busy !== null
@@ -43,19 +43,22 @@ export default function ReviewHeader({ projectId, review, dirtyCount, busy, onSa
             />
           )}
           {dirtyCount > 0 && (
-            <Typography variant="body2" role="status">
-              {dirtyCount} unsaved {dirtyCount === 1 ? 'change' : 'changes'}
-            </Typography>
-          )}
-          {review.can_edit || rerunning ? (
             <>
-              <Button variant="outlined" disabled={rerunning || busy !== null} onClick={onRerun}>
-                Re-run extraction
+              <Typography variant="body2" role="status">
+                {dirtyCount} unsaved {dirtyCount === 1 ? 'change' : 'changes'}
+              </Typography>
+              <Button variant="outlined" disabled={busy !== null} onClick={onDiscard}>
+                Discard changes
               </Button>
-              <Button variant="outlined" disabled={locked || !run} onClick={onSave}>
+            </>
+          )}
+          {/* With no values yet, the fields pane offers to start an extraction. */}
+          {run && (review.can_edit || rerunning) ? (
+            <>
+              <Button variant="outlined" disabled={locked} onClick={onSave}>
                 {busy === 'save' ? 'Saving…' : 'Save draft'}
               </Button>
-              <Button variant="contained" disabled={locked || !run} onClick={onApprove}>
+              <Button variant="contained" disabled={locked} onClick={onApprove}>
                 {busy === 'approve' ? 'Approving…' : 'Approve'}
               </Button>
             </>

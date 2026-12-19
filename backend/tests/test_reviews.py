@@ -463,3 +463,79 @@ def test_document_without_a_finished_run(
     listing = client.get(f"/api/projects/{world.project}/documents").json()["items"]
     flags = {i["title"]: i["review_available"] for i in listing}
     assert flags == {"Invoice 7": True, "Fresh": False}
+
+
+def add_document(
+    sessions: sessionmaker[Session], world: World, title: str, status: str = "ready"
+) -> uuid.UUID:
+    with sessions() as session, session.begin():
+        doc = Document(workspace_id=world.project, title=title)
+        session.add(doc)
+        session.flush()
+        session.add(
+            DocumentVersion(
+                workspace_id=world.project,
+                document_id=doc.id,
+                version_number=1,
+                object_key=f"k/{uuid.uuid4()}",
+                original_filename=f"{title}.pdf",
+                content_type="application/pdf",
+                size_bytes=1,
+                sha256="c" * 64 if status == "ready" else None,
+                status=status,
+            )
+        )
+        return doc.id
+
+
+def test_never_extracted_document_shows_the_file_and_can_be_started(
+    as_user: Any, world: World, sent: Sent, sessions: sessionmaker[Session]
+) -> None:
+    doc_id = add_document(sessions, world, "Fresh")
+    base = f"/api/projects/{world.project}/documents/{doc_id}/review"
+    client = as_user(world.users["reviewer"])
+    data = client.get(base).json()
+    assert data["file_name"] == "Fresh.pdf"
+    assert data["run"] is None and data["rerun"] is None and data["fields"] == []
+    assert data["can_edit"] is True
+    assert client.get(f"{base}/file").status_code == 200
+    assert as_user(world.users["viewer"]).get(base).json()["can_edit"] is False
+
+    # The first extraction must name a schema.
+    missing = client.post(f"{base}/rerun", json={})
+    assert (missing.status_code, missing.json()["detail"]["code"]) == (422, "schema_required")
+    started = client.post(f"{base}/rerun", json={"schema_id": str(world.schema)})
+    assert started.status_code == 202
+    assert started.json()["rerun"]["status"] == "queued" and started.json()["run"] is None
+    with sessions() as session:
+        run = session.get(ExtractionRun, sent.ids[0])
+        assert run is not None and run.schema_version_id == world.schema_version
+
+
+def test_first_extraction_failure_can_be_retried(
+    as_user: Any, world: World, sessions: sessionmaker[Session]
+) -> None:
+    doc_id = add_document(sessions, world, "Broken")
+    with sessions() as session, session.begin():
+        version_id = session.scalar(
+            select(DocumentVersion.id).where(DocumentVersion.document_id == doc_id)
+        )
+        assert version_id is not None
+        add_run(session, world.project, version_id, world.schema_version, "failed", T0)
+    data = (
+        as_user(world.users["reviewer"])
+        .get(f"/api/projects/{world.project}/documents/{doc_id}/review")
+        .json()
+    )
+    assert data["run"] is None and data["rerun"]["status"] == "failed"
+    assert data["can_edit"] is True
+
+
+def test_document_without_a_checked_file_has_no_review(
+    as_user: Any, world: World, sessions: sessionmaker[Session]
+) -> None:
+    doc_id = add_document(sessions, world, "Pending", status="pending_upload")
+    base = f"/api/projects/{world.project}/documents/{doc_id}/review"
+    client = as_user(world.users["reviewer"])
+    assert client.get(base).status_code == 404
+    assert client.get(f"{base}/file").status_code == 404

@@ -1,4 +1,4 @@
-import { Alert, Link, Stack, Typography } from '@mui/material'
+import { Alert, Box, Link, Paper, Stack } from '@mui/material'
 import type { FieldValue, Review } from './api'
 import FieldRow from './FieldRow'
 import { clientError, isMissing } from './form'
@@ -36,49 +36,48 @@ export default function FieldsPane({
   })
   const attention = rows.filter((r) => r.error || r.missing)
 
+  function focus(id: string) {
+    onSelect(id)
+    document.getElementById(`field-${id}`)?.focus()
+  }
+
   return (
-    <Stack spacing={1.5}>
+    <Stack spacing={1}>
       {attention.length > 0 ? (
-        <Alert severity={attention.some((r) => r.error) ? 'error' : 'warning'}>
-          <Typography variant="subtitle2" component="div">
-            {attention.length} {attention.length === 1 ? 'field needs' : 'fields need'} attention
-          </Typography>
-          <Stack component="ul" sx={{ m: 0, pl: 2 }}>
-            {attention.map((r) => (
-              <li key={r.field.id}>
-                <Link
-                  component="button"
-                  type="button"
-                  onClick={() => {
-                    onSelect(r.field.id)
-                    document.getElementById(`field-${r.field.id}`)?.focus()
-                  }}
-                >
-                  {r.field.display_name}
-                </Link>
-                {' – '}
-                {r.error ?? 'missing'}
-              </li>
-            ))}
-          </Stack>
+        <Alert severity={attention.some((r) => r.error) ? 'error' : 'warning'} sx={{ py: 0 }}>
+          <Box component="span" sx={{ fontWeight: 500 }}>
+            {attention.length} {attention.length === 1 ? 'field needs' : 'fields need'} attention:
+          </Box>{' '}
+          {attention.map((r, i) => (
+            <span key={r.field.id}>
+              {i > 0 && ', '}
+              <Link component="button" type="button" sx={{ verticalAlign: 'baseline' }} onClick={() => focus(r.field.id)}>
+                {r.field.display_name}
+              </Link>
+            </span>
+          ))}
         </Alert>
       ) : (
-        <Alert severity="success">No fields need attention.</Alert>
+        <Alert severity="success" sx={{ py: 0 }}>
+          No fields need attention.
+        </Alert>
       )}
-      {rows.map((r) => (
-        <FieldRow
-          key={r.field.id}
-          field={r.field}
-          value={r.value}
-          serverError={r.serverError}
-          savedError={r.savedError}
-          selected={r.field.id === selectedId}
-          readOnly={readOnly}
-          onSelect={() => onSelect(r.field.id)}
-          onChange={(v) => onChange(r.field.id, v)}
-          onEvidence={() => onEvidence(r.field.id)}
-        />
-      ))}
+      <Paper variant="outlined" sx={{ overflow: 'hidden' }}>
+        {rows.map((r) => (
+          <FieldRow
+            key={r.field.id}
+            field={r.field}
+            value={r.value}
+            serverError={r.serverError}
+            savedError={r.savedError}
+            selected={r.field.id === selectedId}
+            readOnly={readOnly}
+            onSelect={() => onSelect(r.field.id)}
+            onChange={(v) => onChange(r.field.id, v)}
+            onEvidence={() => onEvidence(r.field.id)}
+          />
+        ))}
+      </Paper>
     </Stack>
   )
 }

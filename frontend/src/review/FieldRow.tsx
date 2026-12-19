@@ -1,5 +1,4 @@
-import ErrorIcon from '@mui/icons-material/Error'
-import { Box, Button, Chip, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material'
+import { Box, Button, Chip, MenuItem, Stack, TextField, Typography } from '@mui/material'
 import type { FieldValue, ReviewField } from './api'
 import { clientError, isMissing, sameValue, suggestionText } from './form'
 
@@ -51,15 +50,23 @@ export default function FieldRow({
     size: 'small' as const,
     error: Boolean(error),
     onFocus: onSelect,
+    // Names always sit above the input, so an empty field never looks filled in.
+    placeholder: 'Not found',
+    slotProps: { inputLabel: { shrink: true } },
   }
-  const counter = field.max_length !== null ? `${text.length}/${field.max_length}` : undefined
+  // The counter shows while the field is selected or close to its limit.
+  const nearLimit = field.max_length !== null && text.length >= field.max_length * 0.9
+  const counter = field.max_length !== null && (selected || nearLimit) ? `${text.length}/${field.max_length}` : undefined
   const helper = error ?? counter
+  const accent = error ? 'error.main' : missing ? 'warning.main' : selected ? 'primary.main' : 'transparent'
+  const confidence = field.confidence !== null ? `${Math.round(Number(field.confidence) * 100)}% confidence` : null
   let control
   if (field.type === 'boolean') {
     control = (
       <TextField
         {...common}
         select
+        slotProps={{ ...common.slotProps, select: { displayEmpty: true } }}
         value={value === null ? '' : String(value)}
         onChange={(e) => onChange(e.target.value === '' ? null : e.target.value === 'true')}
         helperText={helper}
@@ -77,7 +84,6 @@ export default function FieldRow({
       <TextField
         {...common}
         type={iso || text === '' ? 'date' : 'text'}
-        slotProps={{ inputLabel: { shrink: true } }}
         placeholder="YYYY-MM-DD"
         value={text}
         onChange={(e) => onChange(e.target.value)}
@@ -90,7 +96,7 @@ export default function FieldRow({
         {...common}
         value={text}
         onChange={(e) => onChange(e.target.value)}
-        slotProps={{ htmlInput: { inputMode: field.type === 'integer' ? 'numeric' : 'decimal' } }}
+        slotProps={{ ...common.slotProps, htmlInput: { inputMode: field.type === 'integer' ? 'numeric' : 'decimal' } }}
         helperText={helper}
       />
     )
@@ -103,61 +109,86 @@ export default function FieldRow({
         onChange={(e) => onChange(e.target.value)}
         multiline={long}
         minRows={long ? 3 : undefined}
-        slotProps={{ htmlInput: field.max_length !== null ? { maxLength: field.max_length } : {} }}
+        slotProps={{ ...common.slotProps, htmlInput: field.max_length !== null ? { maxLength: field.max_length } : {} }}
         helperText={helper}
       />
     )
   }
 
   return (
-    <Paper
-      variant="outlined"
+    <Box
       data-testid={`row-${field.id}`}
       aria-current={selected ? 'true' : undefined}
       onClick={onSelect}
       sx={{
-        p: 1.5,
-        borderColor: error ? 'error.main' : selected ? 'primary.main' : undefined,
-        borderWidth: selected || error ? 2 : 1,
-        bgcolor: selected ? 'action.hover' : undefined,
+        px: 1.5,
+        pt: 1.5,
+        pb: 1,
+        borderLeft: 3,
+        borderLeftColor: accent,
+        // Alternate rows are shaded so each field reads as its own block.
+        bgcolor: selected ? 'action.selected' : undefined,
+        '&:nth-of-type(even)': { bgcolor: selected ? 'action.selected' : 'grey.100' },
+        '& + &': { borderTop: 1, borderTopColor: 'divider' },
+        // Field names stand out from the values.
+        '& .MuiInputLabel-root': { color: 'text.primary' },
+        '& .MuiInputLabel-root.Mui-error': { color: 'error.main' },
+        '& .MuiInputLabel-root.Mui-focused': { color: 'primary.main' },
+        '& .MuiInputBase-root': { bgcolor: 'background.paper' },
       }}
     >
-      <Stack direction="row" spacing={1} sx={{ mb: 1, flexWrap: 'wrap', alignItems: 'center', minHeight: 24 }}>
-        {missing && !error && (
-          <Chip size="small" color="warning" label={field.required ? 'Missing (required)' : 'Missing'} />
-        )}
-        {error && <Chip size="small" color="error" icon={<ErrorIcon />} label="Needs a fix" />}
-        {edited && <Chip size="small" variant="outlined" color="primary" label="Edited" />}
-      </Stack>
       {control}
-      {missing && !error && (
-        <Typography variant="body2" color="warning.dark" sx={{ mt: 0.5 }}>
-          Not found in the document
-        </Typography>
-      )}
-      <Stack direction="row" spacing={1} sx={{ mt: 1, alignItems: 'center', flexWrap: 'wrap' }}>
-        <Typography variant="caption" color="text.secondary">
-          Suggested: {suggestionText(field)}
-          {field.confidence !== null && ` (${Math.round(Number(field.confidence) * 100)}% confidence)`}
-        </Typography>
-        {edited && !readOnly && (
-          <Button size="small" aria-label={`Reset ${field.display_name}`} onClick={() => onChange(field.suggestion)}>
-            Reset
-          </Button>
+      <Stack
+        direction="row"
+        spacing={1}
+        sx={{ mt: 0.5, alignItems: 'center', flexWrap: 'wrap', minHeight: 28, color: 'text.secondary' }}
+      >
+        {missing && !error && (
+          <Typography variant="caption" color="warning.dark">
+            {field.required ? 'Missing (required)' : 'Missing'} · not found in the document
+          </Typography>
+        )}
+        {edited ? (
+          <>
+            <Typography variant="caption" color="primary">
+              Edited
+            </Typography>
+            <Typography variant="caption" sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+              · Suggested: {suggestionText(field)}
+              {confidence && ` (${confidence})`}
+            </Typography>
+            {!readOnly && (
+              <Button
+                size="small"
+                sx={{ minWidth: 0, py: 0 }}
+                aria-label={`Reset ${field.display_name}`}
+                onClick={() => onChange(field.suggestion)}
+              >
+                Reset
+              </Button>
+            )}
+          </>
+        ) : (
+          !missing && confidence && <Typography variant="caption">{confidence}</Typography>
         )}
         <Box sx={{ flex: 1 }} />
         {evidence?.page ? (
-          <Button size="small" aria-label={`Show evidence for ${field.display_name}, page ${evidence.page}`} onClick={onEvidence}>
-            Page {evidence.page} ›
+          <Button
+            size="small"
+            sx={{ minWidth: 0, py: 0, textTransform: 'none' }}
+            aria-label={`Show evidence for ${field.display_name}, page ${evidence.page}`}
+            onClick={onEvidence}
+          >
+            p. {evidence.page} ›
           </Button>
         ) : null}
       </Stack>
-      {evidence && (evidence.quote || !evidence.bbox) && (
-        <Typography variant="caption" component="div" color="text.secondary" sx={{ mt: 0.5 }}>
+      {selected && evidence && (evidence.quote || !evidence.bbox) && (
+        <Typography variant="caption" component="div" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
           {evidence.quote && <>“{evidence.quote}” </>}
           {!evidence.bbox && <Chip size="small" variant="outlined" label="no position" />}
         </Typography>
       )}
-    </Paper>
+    </Box>
   )
 }

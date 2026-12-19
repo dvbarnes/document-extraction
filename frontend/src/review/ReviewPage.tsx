@@ -13,14 +13,17 @@ import {
   Stack,
   Typography,
 } from '@mui/material'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { ApiError } from '../projects/api'
 import type { FieldValue } from './api'
 import FieldsPane from './FieldsPane'
+import PaneDivider from './PaneDivider'
+import NotExtracted from './NotExtracted'
 import { clientError, useReviewForm } from './form'
 import PdfPane, { type Highlight } from './PdfPane'
 import { usePdfUrl, useReview, useWriteReview } from './queries'
+import { useSplit } from './split'
 import RerunDialog from './RerunDialog'
 import ReviewHeader from './ReviewHeader'
 import { useUnsavedGuard } from './useUnsavedGuard'
@@ -40,6 +43,9 @@ export default function ReviewPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [page, setPage] = useState(1)
   const [rerunOpen, setRerunOpen] = useState(false)
+  const [discardOpen, setDiscardOpen] = useState(false)
+  const [split, setSplit] = useSplit()
+  const panes = useRef<HTMLDivElement>(null)
   const [conflict, setConflict] = useState<Conflict | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -54,7 +60,7 @@ export default function ReviewPage() {
   if (!dirty && latest && (base?.runId !== latest.runId || base.revision !== latest.revision)) setBase(latest)
   const based = base ?? latest
 
-  const pdf = usePdfUrl(projectId, documentId, review?.run?.id ?? null, Boolean(review?.run))
+  const pdf = usePdfUrl(projectId, documentId, review?.run?.id ?? null, Boolean(review))
 
   if (query.isPending) {
     return (
@@ -76,7 +82,7 @@ export default function ReviewPage() {
             <Typography variant="h5" component="h1" gutterBottom>
               There is nothing to review for this document
             </Typography>
-            <Typography sx={{ mb: 1 }}>It may not have been extracted yet, or you may not have access.</Typography>
+            <Typography sx={{ mb: 1 }}>Its file may not have passed the upload checks, or you may not have access.</Typography>
           </>
         ) : (
           <Alert
@@ -156,6 +162,14 @@ export default function ReviewPage() {
     await query.refetch()
   }
 
+  // Unsaved edits only: fields go back to the last saved draft, or the extracted values.
+  function discard() {
+    form.clear()
+    setProblem(null)
+    setConflict(null)
+    setDiscardOpen(false)
+  }
+
   async function confirmRerun(schemaId: string | null) {
     try {
       await restart.mutateAsync(schemaId)
@@ -178,17 +192,17 @@ export default function ReviewPage() {
         busy={busy}
         onSave={() => void write('save')}
         onApprove={() => void write('approve')}
-        onRerun={() => setRerunOpen(true)}
+        onDiscard={() => (form.dirtyIds.length > 1 ? setDiscardOpen(true) : discard())}
       />
       <Stack spacing={1} sx={{ mb: 1 }} aria-live="polite">
-        {rerunning && (
+        {rerunning && review.run && (
           <Alert severity="info" role="status">
             A new extraction is running ({review.rerun?.percent ?? 0}%). The previous values are shown read-only until it
             finishes.
             <LinearProgress variant="determinate" value={review.rerun?.percent ?? 0} sx={{ mt: 1 }} />
           </Alert>
         )}
-        {review.rerun?.status === 'failed' && (
+        {review.rerun?.status === 'failed' && review.run && (
           <Alert
             severity="error"
             action={
@@ -222,29 +236,33 @@ export default function ReviewPage() {
           <Alert severity="info">You can view this review but not change it.</Alert>
         )}
       </Stack>
-      {!review.run ? (
-        <Alert severity={review.rerun?.status === 'failed' ? 'error' : 'info'}>
-          {review.rerun?.status === 'failed'
-            ? `The extraction failed: ${review.rerun.error?.message}`
-            : `The document is being extracted (${review.rerun?.percent ?? 0}%). Values will appear here when it finishes.`}
-        </Alert>
-      ) : (
-        <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: 2 }}>
-          <Box component="section" aria-label="Document" sx={{ flex: 1, minWidth: 0, minHeight: { xs: 480, md: 0 } }}>
-            {pdf.isPending && !pdf.isError ? (
-              <Skeleton variant="rectangular" height={480} role="status" aria-label="Loading document" />
-            ) : (
-              <PdfPane
-                url={pdf.data?.url}
-                urlError={pdf.isError}
-                page={page}
-                onPageChange={setPage}
-                highlight={highlight}
-                onRetry={() => void pdf.refetch()}
-              />
-            )}
-          </Box>
-          <Box component="section" aria-label="Extracted fields" sx={{ flex: 1, minWidth: 0, overflowY: 'auto', pr: 0.5 }}>
+      <Box
+        ref={panes}
+        sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: { xs: 2, md: 0.5 } }}
+      >
+        <Box
+          component="section"
+          aria-label="Document"
+          sx={{ flex: { xs: 1, md: `0 0 calc(${split}% - 8px)` }, minWidth: 0, minHeight: { xs: 480, md: 0 } }}
+        >
+          {pdf.isPending && !pdf.isError ? (
+            <Skeleton variant="rectangular" height={480} role="status" aria-label="Loading document" />
+          ) : (
+            <PdfPane
+              url={pdf.data?.url}
+              urlError={pdf.isError}
+              page={page}
+              onPageChange={setPage}
+              highlight={highlight}
+              onRetry={() => void pdf.refetch()}
+            />
+          )}
+        </Box>
+        <PaneDivider value={split} onChange={setSplit} container={panes} />
+        <Box component="section" aria-label="Extracted fields" sx={{ flex: 1, minWidth: 0, overflowY: 'auto', pr: 0.5 }}>
+          {!review.run ? (
+            <NotExtracted review={review} onStart={() => setRerunOpen(true)} />
+          ) : (
             <FieldsPane
               review={review}
               valueOf={form.valueOf}
@@ -256,19 +274,34 @@ export default function ReviewPage() {
               onChange={(id: string, value: FieldValue) => form.setValue(id, value)}
               onEvidence={onEvidence}
             />
-          </Box>
+          )}
         </Box>
-      )}
+      </Box>
       {rerunOpen && (
         <RerunDialog
           projectId={projectId}
           currentSchemaId={review.run?.schema_id ?? null}
+          first={!review.run}
           hasEdits={dirty || review.revision !== null}
           busy={restart.isPending}
           onCancel={() => setRerunOpen(false)}
           onConfirm={(id) => void confirmRerun(id)}
         />
       )}
+      <Dialog open={discardOpen} onClose={() => setDiscardOpen(false)} aria-labelledby="discard-title">
+        <DialogTitle id="discard-title">Discard {form.dirtyIds.length} unsaved changes?</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            The fields go back to their last saved values{review.revision ? ' (the saved draft)' : ' (the extracted values)'}.
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDiscardOpen(false)}>Keep editing</Button>
+          <Button color="error" onClick={discard}>
+            Discard
+          </Button>
+        </DialogActions>
+      </Dialog>
       <Dialog open={guard.pending !== null} onClose={guard.stay} aria-labelledby="leave-title">
         <DialogTitle id="leave-title">Leave without saving?</DialogTitle>
         <DialogContent>

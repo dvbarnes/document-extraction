@@ -122,7 +122,8 @@ class SaveRequest(BaseModel):
 
 
 class RerunRequest(BaseModel):
-    # Omit to use the latest version of the document's current schema.
+    # Omit to use the latest version of the document's current schema. Required
+    # for a document's first extraction.
     schema_id: uuid.UUID | None = None
 
 
@@ -254,7 +255,11 @@ def approve(
 @router.post(
     "/rerun",
     status_code=status.HTTP_202_ACCEPTED,
-    responses={**RESPONSES, 409: {"description": "rerun_in_progress or no_ready_file"}},
+    responses={
+        **RESPONSES,
+        409: {"model": ErrorBody, "description": "rerun_in_progress or no_ready_file"},
+        422: {"model": ErrorBody, "description": "schema_required on a first extraction"},
+    },
 )
 def rerun(
     project_id: uuid.UUID,
@@ -265,7 +270,8 @@ def rerun(
     settings: Annotated[Settings, Depends(get_settings)],
     send: Annotated[Sender, Depends(get_sender)],
 ) -> ReviewView:
-    """Start a new extraction. Its values replace the current ones when it finishes."""
+    """Start an extraction (the first, or a re-run). Its values replace the current
+    ones when it finishes."""
     try:
         return _view(
             service.start_rerun(
@@ -281,6 +287,12 @@ def rerun(
     except service.NoReadyVersionError:
         raise _error(
             status.HTTP_409_CONFLICT, "no_ready_file", "The document has no checked file."
+        ) from None
+    except service.SchemaRequiredError:
+        raise _error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "schema_required",
+            "Choose a schema for the first extraction.",
         ) from None
 
 

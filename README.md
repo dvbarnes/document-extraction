@@ -356,7 +356,9 @@ document's PDF (PDF.js, loaded on demand) beside editable fields. It belongs to
 the document: the server resolves the **current run**, the newest run with status
 `ready_for_review`. Run ids never appear in URLs or the UI. Older runs and their
 revisions stay in the database as history and are not shown. The grid links a
-title to the page once `review_available` is true on the document item.
+document's file name to the page once its file has passed the upload checks,
+and its title once `review_available` is true. A document that was never
+extracted shows its PDF and a **Start extraction** action that asks for a schema.
 
 Endpoints under `/api/projects/{project_id}/documents/{document_id}/review`. The
 caller comes from `get_current_user_id`; inaccessible records and a viewer who
@@ -364,11 +366,11 @@ tries to write answer `404 not_found`.
 
 | Request | Roles | Result |
 | --- | --- | --- |
-| `GET .../review` | owner, admin, reviewer, viewer | The current run's schema and version, fields (type, required, `max_length`), each with the original `suggestion`, `confidence`, `evidence`, current `value`, `edited`, `missing` and `error`, plus the latest `revision` and `can_edit`. `rerun` describes a newer run that is `queued`, `processing` or `failed` while the previous values stay current. `run` is `null` until a first extraction has finished. |
+| `GET .../review` | owner, admin, reviewer, viewer | The current run's schema and version, fields (type, required, `max_length`), each with the original `suggestion`, `confidence`, `evidence`, current `value`, `edited`, `missing` and `error`, plus the latest `revision` and `can_edit`. `rerun` describes a newer run that is `queued`, `processing` or `failed` while the previous values stay current. `run` is `null` until a first extraction has finished; a ready document that was never extracted returns `run: null` and `rerun: null`, and `can_edit` then says whether the caller may start one. `404` when the document has no file that passed the checks. |
 | `PUT .../review` with `{run_id, base_revision_number, values}` | owner, admin, reviewer | Appends a `draft` revision and returns the new state. Never approves. |
 | `POST .../review/approve` with the same body | owner, admin, reviewer | Appends an `approved` revision. |
-| `POST .../review/rerun` with `{schema_id?}` | owner, admin, reviewer | `202`. Queues a run with the latest version of the schema (the current one by default). `409 rerun_in_progress`. |
-| `GET .../review/file` | owner, admin, reviewer, viewer | `{url, expires_in_seconds}`: a short-lived link to the PDF the current values came from. |
+| `POST .../review/rerun` with `{schema_id?}` | owner, admin, reviewer | `202`. Queues a run with the latest version of the schema (the current one by default). A document's first extraction must send `schema_id`, else `422 schema_required`. `409 rerun_in_progress`, `409 no_ready_file`. |
+| `GET .../review/file` | owner, admin, reviewer, viewer | `{url, expires_in_seconds}`: a short-lived link to the PDF the current values came from, or the latest checked file when there are none yet. |
 
 - `values` maps every schema field id to its value (`null` for none). Strings are
   text, `integer`/`decimal` a number or numeric string, `boolean` true/false,

@@ -152,6 +152,7 @@ const loaded = () => screen.findByRole('heading', { name: 'invoice-7.pdf' })
 beforeEach(() => {
   opened.fail = false
   opened.urls = []
+  window.localStorage.clear()
 })
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -164,21 +165,27 @@ describe('rendering', () => {
     expect(screen.getByText(/Invoice · version 3 · extracted/)).toBeInTheDocument()
     expect(screen.getByText('Draft saved (rev 2)')).toBeInTheDocument()
     expect(screen.queryByText(/run-1/)).not.toBeInTheDocument()
-    for (const name of ['Re-run extraction', 'Save draft', 'Approve']) {
+    for (const name of ['Save draft', 'Approve']) {
       expect(screen.getByRole('button', { name })).toBeEnabled()
     }
+    expect(screen.queryByRole('button', { name: 'Re-run extraction' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Back to project' })).toHaveAttribute('href', `/projects/${PROJECT.id}`)
     expect(await screen.findByRole('toolbar', { name: 'PDF controls' })).toBeInTheDocument()
     expect(opened.urls).toEqual(['https://files.test/a.pdf'])
   })
 
-  it('shows a control per type with required marker, suggestion, confidence and character count', async () => {
+  it('shows a control per type with required marker, confidence and character count', async () => {
     setup()
     await loaded()
     expect(input(/^Vendor/)).toBeRequired()
     expect(input(/^Vendor/)).toHaveValue('Acme Ltd')
+    expect(within(row(VENDOR)).getByText('91% confidence')).toBeInTheDocument()
+    // The suggestion is only repeated once the value differs from it.
+    expect(within(row(VENDOR)).queryByText(/Suggested/)).not.toBeInTheDocument()
+    // The counter shows for the selected field, or one close to its limit.
+    expect(within(row(VENDOR)).queryByText('8/10')).not.toBeInTheDocument()
+    await userEvent.click(input(/^Vendor/))
     expect(within(row(VENDOR)).getByText('8/10')).toBeInTheDocument()
-    expect(within(row(VENDOR)).getByText('Suggested: Acme Ltd (91% confidence)')).toBeInTheDocument()
     expect(input(/^Total/)).toHaveAttribute('inputmode', 'decimal')
     expect(screen.getByLabelText(/^Due date/)).toHaveAttribute('type', 'date')
     expect(screen.getByRole('combobox', { name: 'Paid' })).toBeInTheDocument()
@@ -189,10 +196,9 @@ describe('rendering', () => {
   it('marks missing values and server validation errors, and summarizes them', async () => {
     setup()
     await loaded()
-    expect(within(row(PAID)).getByText('Missing')).toBeInTheDocument()
-    expect(within(row(PAID)).getByText('Not found in the document')).toBeInTheDocument()
+    expect(within(row(PAID)).getByText('Missing · not found in the document')).toBeInTheDocument()
     expect(within(row(TOTAL)).getByText('Enter a number, such as 12.50.')).toBeInTheDocument()
-    const summary = screen.getByText('2 fields need attention').closest('[role="alert"]')!
+    const summary = screen.getByText('2 fields need attention:').closest('[role="alert"]')!
     expect(within(summary as HTMLElement).getByRole('button', { name: 'Paid' })).toBeInTheDocument()
     await userEvent.click(within(summary as HTMLElement).getByRole('button', { name: 'Total' }))
     expect(input(/^Total/)).toHaveFocus()
@@ -202,9 +208,12 @@ describe('rendering', () => {
     setup()
     await loaded()
     const due = within(row(DUE))
+    expect(due.getByRole('button', { name: /page 3/ })).toHaveTextContent('p. 3 ›')
+    // The quote is shown for the selected field.
+    expect(due.queryByText(/Due Jan 31/)).not.toBeInTheDocument()
+    await userEvent.click(due.getByRole('button', { name: /page 3/ }))
     expect(due.getByText('no position')).toBeInTheDocument()
     expect(due.getByText(/Due Jan 31/)).toBeInTheDocument()
-    expect(due.getByRole('button', { name: /page 3/ })).toHaveTextContent('Page 3 ›')
     expect(within(row(PAID)).queryByRole('button', { name: /page/ })).not.toBeInTheDocument()
   })
 
@@ -224,9 +233,43 @@ describe('editing', () => {
     await userEvent.clear(input(/^Notes/))
     await userEvent.type(input(/^Notes/), 'Changed')
     expect(within(row(NOTES)).getByText('Edited')).toBeInTheDocument()
+    expect(within(row(NOTES)).getByText(/Suggested: See page 1/)).toBeInTheDocument()
     expect(screen.getByText('1 unsaved change')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Reset Notes' }))
     expect(input(/^Notes/)).toHaveValue('See page 1')
+    expect(screen.queryByText(/unsaved change/)).not.toBeInTheDocument()
+  })
+
+  it('discards a single change at once', async () => {
+    setup()
+    await loaded()
+    await userEvent.type(input(/^Notes/), '!')
+    await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(input(/^Notes/)).toHaveValue('See page 1')
+    expect(screen.queryByRole('button', { name: 'Discard changes' })).not.toBeInTheDocument()
+  })
+
+  it('asks before discarding several changes, and goes back to the saved draft', async () => {
+    const review = makeReview({ revision: { revision_number: 1, status: 'draft', created_at: '2026-12-18T10:00:00Z' } })
+    review.fields[4] = { ...review.fields[4], value: 'Saved note', edited: true }
+    setup(review)
+    await loaded()
+    expect(screen.queryByRole('button', { name: 'Discard changes' })).not.toBeInTheDocument()
+    await userEvent.type(input(/^Notes/), '!')
+    await userEvent.clear(input(/^Vendor/))
+    await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Discard 2 unsaved changes?' })
+    expect(dialog).toHaveTextContent('the saved draft')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(input(/^Notes/)).toHaveValue('Saved note!')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }))
+    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(input(/^Notes/)).toHaveValue('Saved note')
+    expect(input(/^Vendor/)).toHaveValue('Acme Ltd')
     expect(screen.queryByText(/unsaved change/)).not.toBeInTheDocument()
   })
 
@@ -481,68 +524,6 @@ describe('unsaved edits', () => {
 describe('re-run', () => {
   const draft = { revision_number: 2, status: 'draft' as const, created_at: '2026-12-18T10:00:00Z' }
 
-  it('asks for confirmation when a draft exists, and starts only after confirming', async () => {
-    const running = makeReview({
-      revision: draft,
-      can_edit: false,
-      rerun: { status: 'queued', percent: 0, error: null },
-    })
-    const { bodies } = setup(makeReview({ revision: draft }), { rerun: () => json(202, running) })
-    await loaded()
-    await userEvent.click(screen.getByRole('button', { name: 'Re-run extraction' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Re-run extraction?' })
-    expect(dialog).toHaveTextContent('Your edits will be replaced by the new extraction')
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
-    expect(bodies('/rerun', 'POST')).toHaveLength(0)
-
-    await userEvent.click(screen.getByRole('button', { name: 'Re-run extraction' }))
-    await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Re-run extraction' }))
-    await waitFor(() => expect(bodies('/rerun', 'POST')).toEqual([{ schema_id: null }]))
-    expect(await screen.findByText(/A new extraction is running/)).toBeInTheDocument()
-    // The previous values stay on screen, read-only.
-    expect(input(/^Vendor/)).toHaveValue('Acme Ltd')
-    expect(input(/^Vendor/)).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Save draft' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Re-run extraction' })).toBeDisabled()
-  })
-
-  it('also warns about unsaved edits and discards them when confirmed', async () => {
-    const { setCurrent } = setup(makeReview(), { rerun: () => json(202, makeReview({ can_edit: false, rerun: { status: 'queued', percent: 0, error: null } })) })
-    await loaded()
-    await userEvent.type(input(/^Notes/), '!')
-    await userEvent.click(screen.getByRole('button', { name: 'Re-run extraction' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Re-run extraction?' })
-    expect(dialog).toHaveTextContent('Your edits will be replaced')
-    setCurrent(makeReview())
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Re-run extraction' }))
-    await waitFor(() => expect(input(/^Notes/)).toHaveValue('See page 1'))
-    expect(screen.queryByText(/unsaved change/)).not.toBeInTheDocument()
-  })
-
-  it('does not mention edits when there are none', async () => {
-    setup()
-    await loaded()
-    await userEvent.click(screen.getByRole('button', { name: 'Re-run extraction' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Re-run extraction?' })
-    expect(dialog).not.toHaveTextContent('Your edits')
-  })
-
-  it('lets the user pick another schema', async () => {
-    const current = makeReview()
-    current.run = { ...current.run!, schema_id: 's-0' }
-    const { bodies } = setup(current, {
-      rerun: () => json(202, makeReview({ can_edit: false, rerun: { status: 'queued', percent: 0, error: null } })),
-    })
-    await loaded()
-    await userEvent.click(screen.getByRole('button', { name: 'Re-run extraction' }))
-    const dialog = await screen.findByRole('dialog')
-    await within(dialog).findByRole('combobox', { name: 'Schema' })
-    fireEvent.mouseDown(within(dialog).getByRole('combobox', { name: 'Schema' }))
-    await userEvent.click(await screen.findByRole('option', { name: 'Invoice' }))
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Re-run extraction' }))
-    await waitFor(() => expect(bodies('/rerun', 'POST')).toEqual([{ schema_id: 's-1' }]))
-  })
-
   it('shows the new values when the re-run finishes', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
@@ -582,5 +563,105 @@ describe('re-run', () => {
   it('shows progress for a first extraction that has not finished', async () => {
     setup(makeReview({ run: null, fields: [], can_edit: false, rerun: { status: 'processing', percent: 33, error: null } }))
     expect(await screen.findByText(/The document is being extracted \(33%\)/)).toBeInTheDocument()
+    expect(screen.queryByText(/previous values/)).not.toBeInTheDocument()
+  })
+})
+
+describe('first extraction', () => {
+  const fresh = () => makeReview({ run: null, fields: [] })
+  const queued = () => makeReview({ run: null, fields: [], can_edit: false, rerun: { status: 'queued', percent: 0, error: null } })
+
+  it('shows the PDF and starts an extraction with the chosen schema', async () => {
+    const { bodies } = setup(fresh(), { rerun: () => json(202, queued()) })
+    await loaded()
+    expect(await screen.findByRole('heading', { name: 'Not extracted yet' })).toBeInTheDocument()
+    await waitFor(() => expect(opened.urls).toEqual(['https://files.test/a.pdf']))
+    expect(screen.queryByRole('button', { name: 'Save draft' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Start extraction' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Start extraction' })
+    const start = within(dialog).getByRole('button', { name: 'Start extraction' })
+    expect(start).toBeDisabled()
+    fireEvent.mouseDown(await within(dialog).findByRole('combobox', { name: 'Schema' }))
+    await userEvent.click(await screen.findByRole('option', { name: 'Invoice' }))
+    await userEvent.click(start)
+    await waitFor(() => expect(bodies('/rerun', 'POST')).toEqual([{ schema_id: 's-1' }]))
+    expect(await screen.findByText(/The document is being extracted \(0%\)/)).toBeInTheDocument()
+  })
+
+  it('offers retry when the first extraction failed', async () => {
+    const failed = makeReview({
+      run: null,
+      fields: [],
+      rerun: { status: 'failed', percent: 0, error: { code: 'ocr_failed', message: 'The scan could not be read.' } },
+    })
+    const { bodies } = setup(failed, { rerun: () => json(202, queued()) })
+    expect(await screen.findByText(/The extraction failed: The scan could not be read\./)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Start extraction' })
+    fireEvent.mouseDown(await within(dialog).findByRole('combobox', { name: 'Schema' }))
+    await userEvent.click(await screen.findByRole('option', { name: 'Invoice' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start extraction' }))
+    await waitFor(() => expect(bodies('/rerun', 'POST')).toHaveLength(1))
+  })
+
+  it('tells viewers a reviewer can start it', async () => {
+    setup(makeReview({ run: null, fields: [], can_edit: false }))
+    expect(await screen.findByText('A reviewer can start an extraction for this document.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Start extraction' })).not.toBeInTheDocument()
+  })
+})
+
+describe('resizing the panes', () => {
+  const divider = () => screen.getByRole('separator', { name: 'Resize document and fields' })
+
+  it('moves with the arrow keys within limits, and Enter restores the even split', async () => {
+    setup()
+    await loaded()
+    expect(divider()).toHaveAttribute('aria-valuenow', '50')
+    divider().focus()
+    await userEvent.keyboard('{ArrowRight}{ArrowRight}')
+    expect(divider()).toHaveAttribute('aria-valuenow', '54')
+    await userEvent.keyboard('{End}{ArrowRight}')
+    expect(divider()).toHaveAttribute('aria-valuenow', '75')
+    await userEvent.keyboard('{Home}{ArrowLeft}')
+    expect(divider()).toHaveAttribute('aria-valuenow', '25')
+    await userEvent.keyboard('{Enter}')
+    expect(divider()).toHaveAttribute('aria-valuenow', '50')
+  })
+
+  it('follows a drag and resets on double-click', async () => {
+    setup()
+    await loaded()
+    const container = divider().parentElement!
+    vi.spyOn(container, 'getBoundingClientRect').mockReturnValue({ left: 100, width: 1000 } as DOMRect)
+    const target = divider()
+    let captured = false
+    target.setPointerCapture = () => {
+      captured = true
+    }
+    target.hasPointerCapture = () => captured
+    target.releasePointerCapture = () => {
+      captured = false
+    }
+    fireEvent.pointerDown(target, { pointerId: 1, clientX: 600 })
+    fireEvent.pointerMove(target, { pointerId: 1, clientX: 400 })
+    expect(target).toHaveAttribute('aria-valuenow', '30')
+    fireEvent.pointerUp(target, { pointerId: 1 })
+    fireEvent.pointerMove(target, { pointerId: 1, clientX: 900 })
+    expect(target).toHaveAttribute('aria-valuenow', '30')
+    fireEvent.doubleClick(target)
+    expect(target).toHaveAttribute('aria-valuenow', '50')
+  })
+
+  it('remembers the split in this browser', async () => {
+    window.localStorage.setItem('review.split', '62')
+    setup()
+    await loaded()
+    expect(divider()).toHaveAttribute('aria-valuenow', '62')
+    divider().focus()
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(window.localStorage.getItem('review.split')).toBe('60')
   })
 })

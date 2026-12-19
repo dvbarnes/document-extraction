@@ -60,7 +60,17 @@ export function documentColumns(
       sortable: false,
       filterable: false,
       valueGetter: (_, row) => row.latest_version.original_filename,
-      renderCell: ({ value }) => <Box sx={WRAP}>{value as string}</Box>,
+      // Opens the review page, where an unextracted document can be started.
+      renderCell: ({ row, value }) =>
+        row.latest_version.status === 'ready' || row.review_available ? (
+          <Box sx={WRAP}>
+            <MuiLink component={Link} to={`/projects/${projectId}/documents/${row.id}/review`}>
+              {value as string}
+            </MuiLink>
+          </Box>
+        ) : (
+          <Box sx={WRAP}>{value as string}</Box>
+        ),
     },
     {
       field: 'status',

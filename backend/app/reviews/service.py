@@ -68,6 +68,10 @@ class NoReadyVersionError(Exception):
     """The document has no file that passed the upload checks."""
 
 
+class SchemaRequiredError(Exception):
+    """The first extraction of a document must name a schema."""
+
+
 @dataclass(frozen=True)
 class Issue:
     field_id: str
@@ -126,7 +130,8 @@ class Review:
     document_id: uuid.UUID
     title: str
     file_name: str
-    # Null when no run has finished yet (the first extraction is still going or failed).
+    # Null when no run has finished yet (never extracted, or the first extraction
+    # is still going or failed).
     run: RunInfo | None
     revision: RevisionView | None
     fields: list[FieldView] = field(default_factory=list)
@@ -211,7 +216,8 @@ def _build(
             run=None,
             revision=None,
             rerun=rerun,
-            can_edit=False,
+            # No values yet; can_edit says whether the user may start (or retry) one.
+            can_edit=can_edit and (rerun is None or rerun.status == RunStatus.FAILED),
         )
     file_version = session.get(DocumentVersion, current.document_version_id)
     assert file_version is not None
@@ -278,29 +284,60 @@ def _load_document(session: Session, project_id: uuid.UUID, document_id: uuid.UU
     return document
 
 
+def _latest_ready_version(
+    session: Session, project_id: uuid.UUID, document_id: uuid.UUID
+) -> DocumentVersion | None:
+    return session.scalars(
+        select(DocumentVersion)
+        .where(
+            DocumentVersion.workspace_id == project_id,
+            DocumentVersion.document_id == document_id,
+            DocumentVersion.status == "ready",
+        )
+        .order_by(DocumentVersion.version_number.desc())
+        .limit(1)
+    ).first()
+
+
 def get_review(
     session: Session, user_id: uuid.UUID, project_id: uuid.UUID, document_id: uuid.UUID
 ) -> Review:
+    """The document's current values. A ready document that was never extracted
+    has ``run=None``, so the page can show the PDF and offer to start one."""
     role = _role(session, project_id, user_id)
     with session.begin():
         document = _load_document(session, project_id, document_id)
         runs = _runs(session, project_id, document_id)
-        if not runs:
+        if runs:
+            return _build(session, document, runs, role in REVIEW_ROLES)
+        version = _latest_ready_version(session, project_id, document_id)
+        if version is None:
             raise NotFoundError
-        return _build(session, document, runs, role in REVIEW_ROLES)
+        return Review(
+            document_id=document.id,
+            title=document.title,
+            file_name=version.original_filename,
+            run=None,
+            revision=None,
+            can_edit=role in REVIEW_ROLES,
+        )
 
 
 def current_file_version(
     session: Session, user_id: uuid.UUID, project_id: uuid.UUID, document_id: uuid.UUID
 ) -> uuid.UUID:
-    """The document version the current run (or else the newest run) read."""
+    """The document version the current run (or else the newest run) read. With
+    no runs yet, the latest ready version."""
     _role(session, project_id, user_id)
     with session.begin():
         _load_document(session, project_id, document_id)
         runs = _runs(session, project_id, document_id)
-        if not runs:
+        if runs:
+            return (_current_run(runs) or runs[0]).document_version_id
+        version = _latest_ready_version(session, project_id, document_id)
+        if version is None:
             raise NotFoundError
-        return (_current_run(runs) or runs[0]).document_version_id
+        return version.id
 
 
 def _audit(
@@ -436,7 +473,7 @@ def start_rerun(
             raise RerunInProgressError
         if schema_id is None:
             if not runs:
-                raise NotFoundError
+                raise SchemaRequiredError
             old = session.get(ExtractionSchemaVersion, runs[0].schema_version_id)
             assert old is not None
             schema_id = old.schema_id
@@ -449,20 +486,12 @@ def start_rerun(
             .order_by(ExtractionSchemaVersion.version_number.desc())
             .limit(1)
         )
-        version_id = session.scalar(
-            select(DocumentVersion.id)
-            .where(
-                DocumentVersion.workspace_id == project_id,
-                DocumentVersion.document_id == document_id,
-                DocumentVersion.status == "ready",
-            )
-            .order_by(DocumentVersion.version_number.desc())
-            .limit(1)
-        )
+        ready = _latest_ready_version(session, project_id, document_id)
     if schema_version_id is None:
         raise NotFoundError
-    if version_id is None:
+    if ready is None:
         raise NoReadyVersionError
+    version_id = ready.id
     try:
         created = jobs.create_run(
             session,
