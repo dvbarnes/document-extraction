@@ -96,7 +96,8 @@ _Update this section when DVB-39 merges._
 Stack: React 19, TypeScript, Vite, Vitest with Testing Library, oxlint, pnpm.
 The standard libraries are **MUI** (`@mui/material`, `@mui/icons-material`),
 **MUI X DataGrid** (`@mui/x-data-grid`, the free MIT tier) for tabular data,
-**`react-router`** and **TanStack Query**. Don't add alternatives.
+**MUI X Date Pickers** (`@mui/x-date-pickers` with `dayjs`, also the free tier)
+for dates, **`react-router`** and **TanStack Query**. Don't add alternatives.
 
 - API calls live in typed `api.ts` modules and query hooks in `queries.ts`, one
   folder per feature (`src/projects/`, `src/documents/`), separate from components.
