@@ -26,6 +26,15 @@ describe('projects list', () => {
     const grid = await screen.findByRole('grid', { name: 'Projects' })
     expect(await within(grid).findByText('First one')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: 'Projects' })).toBeInTheDocument()
+    // Actions come first.
+    expect(within(grid).getAllByRole('columnheader').map((h) => h.textContent)).toEqual([
+      'Actions',
+      'Name',
+      'Description',
+      'Your role',
+      'Created',
+      'Updated',
+    ])
     expect(listCalls(fetchMock).at(-1)?.searchParams.get('sort')).toBe('created_at')
 
     await userEvent.click(screen.getByRole('button', { name: /next page/i }))

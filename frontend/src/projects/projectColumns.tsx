@@ -29,6 +29,36 @@ export function projectColumns(
 ): GridColDef<Project>[] {
   return [
     {
+      field: 'actions',
+      type: 'actions',
+      headerName: 'Actions',
+      width: 100,
+      getActions: ({ row }) => {
+        const actions = []
+        if (row.role === 'owner' || row.role === 'admin') {
+          actions.push(
+            <GridActionsCellItem
+              key="edit"
+              icon={<EditIcon color="primary" />}
+              label={`Edit ${row.name}`}
+              onClick={() => onEdit(row)}
+            />,
+          )
+        }
+        if (row.role === 'owner') {
+          actions.push(
+            <GridActionsCellItem
+              key="delete"
+              icon={<DeleteIcon color="error" />}
+              label={`Delete ${row.name}`}
+              onClick={() => onDelete(row)}
+            />,
+          )
+        }
+        return actions
+      },
+    },
+    {
       field: 'name',
       headerName: 'Name',
       flex: 1,
@@ -92,36 +122,6 @@ export function projectColumns(
       sortingOrder: ['desc', 'asc'],
       filterable: false,
       valueFormatter: formatDate,
-    },
-    {
-      field: 'actions',
-      type: 'actions',
-      headerName: 'Actions',
-      width: 100,
-      getActions: ({ row }) => {
-        const actions = []
-        if (row.role === 'owner' || row.role === 'admin') {
-          actions.push(
-            <GridActionsCellItem
-              key="edit"
-              icon={<EditIcon color="primary" />}
-              label={`Edit ${row.name}`}
-              onClick={() => onEdit(row)}
-            />,
-          )
-        }
-        if (row.role === 'owner') {
-          actions.push(
-            <GridActionsCellItem
-              key="delete"
-              icon={<DeleteIcon color="error" />}
-              label={`Delete ${row.name}`}
-              onClick={() => onDelete(row)}
-            />,
-          )
-        }
-        return actions
-      },
     },
   ]
 }
