@@ -115,39 +115,62 @@ export default function PdfPane({ url, urlError, page, onPageChange, highlight, 
 
   return (
     <Stack sx={{ height: '100%', minHeight: 0 }}>
-      <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', pb: 1, flexWrap: 'wrap' }} role="toolbar" aria-label="PDF controls">
-        <Tooltip title="Previous page">
-          <span>
-            <IconButton aria-label="Previous page" disabled={current <= 1} onClick={() => onPageChange(current - 1)}>
-              <ChevronLeft />
-            </IconButton>
-          </span>
-        </Tooltip>
-        <Typography aria-live="polite" sx={{ minWidth: 90, textAlign: 'center' }}>
-          {pages ? `Page ${current} of ${pages}` : 'Loading…'}
-        </Typography>
-        <Tooltip title="Next page">
-          <span>
-            <IconButton aria-label="Next page" disabled={current >= pages} onClick={() => onPageChange(current + 1)}>
-              <ChevronRight />
-            </IconButton>
-          </span>
-        </Tooltip>
-        <IconButton aria-label="Zoom out" disabled={zoomIndex === 0} onClick={() => setZoomIndex(zoomIndex - 1)}>
-          <ZoomOut />
-        </IconButton>
-        <Typography sx={{ minWidth: 48, textAlign: 'center' }}>{Math.round(zoom * 100)}%</Typography>
-        <IconButton
-          aria-label="Zoom in"
-          disabled={zoomIndex === ZOOM_STEPS.length - 1}
-          onClick={() => setZoomIndex(zoomIndex + 1)}
+      {/* Three columns: nothing on the left, page navigation centered, the
+          other tools on the right. A narrow pane stacks them instead. */}
+      <Box sx={{ containerType: 'inline-size', pb: 1 }}>
+        <Box
+          role="toolbar"
+          aria-label="PDF controls"
+          sx={{
+            display: 'grid',
+            gridTemplateColumns: '1fr auto 1fr',
+            alignItems: 'center',
+            '@container (max-width: 440px)': { gridTemplateColumns: '1fr', justifyItems: 'center' },
+          }}
         >
-          <ZoomIn />
-        </IconButton>
-        <IconButton aria-label="Rotate" onClick={() => setRotation(((rotation + 90) % 360) as Rotation)}>
-          <RotateRight />
-        </IconButton>
-      </Stack>
+          <Box sx={{ '@container (max-width: 440px)': { display: 'none' } }} />
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+            <Tooltip title="Previous page">
+              <span>
+                <IconButton color="primary" aria-label="Previous page" disabled={current <= 1} onClick={() => onPageChange(current - 1)}>
+                  <ChevronLeft />
+                </IconButton>
+              </span>
+            </Tooltip>
+            <Typography aria-live="polite" sx={{ minWidth: 90, textAlign: 'center' }}>
+              {pages ? `Page ${current} of ${pages}` : 'Loading…'}
+            </Typography>
+            <Tooltip title="Next page">
+              <span>
+                <IconButton color="primary" aria-label="Next page" disabled={current >= pages} onClick={() => onPageChange(current + 1)}>
+                  <ChevronRight />
+                </IconButton>
+              </span>
+            </Tooltip>
+          </Stack>
+          <Stack
+            direction="row"
+            spacing={0.5}
+            sx={{ alignItems: 'center', justifySelf: 'end', '@container (max-width: 440px)': { justifySelf: 'center' } }}
+          >
+            <IconButton color="primary" aria-label="Zoom out" disabled={zoomIndex === 0} onClick={() => setZoomIndex(zoomIndex - 1)}>
+              <ZoomOut />
+            </IconButton>
+            <Typography sx={{ minWidth: 48, textAlign: 'center' }}>{Math.round(zoom * 100)}%</Typography>
+            <IconButton
+              color="primary"
+              aria-label="Zoom in"
+              disabled={zoomIndex === ZOOM_STEPS.length - 1}
+              onClick={() => setZoomIndex(zoomIndex + 1)}
+            >
+              <ZoomIn />
+            </IconButton>
+            <IconButton color="primary" aria-label="Rotate" onClick={() => setRotation(((rotation + 90) % 360) as Rotation)}>
+              <RotateRight />
+            </IconButton>
+          </Stack>
+        </Box>
+      </Box>
       <Paper variant="outlined" sx={{ flex: 1, minHeight: 0, overflow: 'auto', bgcolor: 'grey.100', p: 1 }}>
         {!pdfPage || !size ? (
           <Skeleton variant="rectangular" height={480} role="status" aria-label="Loading document" />

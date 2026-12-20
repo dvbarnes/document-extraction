@@ -10,6 +10,7 @@ import {
   LinearProgress,
   Link as MuiLink,
   Skeleton,
+  Snackbar,
   Stack,
   Typography,
 } from '@mui/material'
@@ -48,7 +49,11 @@ export default function ReviewPage() {
   const panes = useRef<HTMLDivElement>(null)
   const [conflict, setConflict] = useState<Conflict | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  // The success toast. The message stays set while it slides out, and `id`
+  // restarts the timer when another save succeeds while it is still showing.
+  const [toast, setToast] = useState<{ id: number; message: string; open: boolean } | null>(null)
+  const showNotice = (message: string) => setToast((t) => ({ id: (t?.id ?? 0) + 1, message, open: true }))
+  const hideNotice = () => setToast((t) => (t ? { ...t, open: false } : t))
 
   // The run and revision the edits are based on. While there are unsaved edits
   // a background refresh does not move it, so a save made after someone else's
@@ -129,20 +134,20 @@ export default function ReviewPage() {
 
   async function write(kind: 'save' | 'approve') {
     if (!review?.run || !based) return
-    const tooLong = review.fields.filter((f) => clientError(f, form.valueOf(f)))
-    if (tooLong.length > 0) {
-      setProblem('Some values are too long. Fix them before saving.')
-      focusFirstError(tooLong.map((f) => f.id))
+    const invalid = review.fields.filter((f) => clientError(f, form.valueOf(f)))
+    if (invalid.length > 0) {
+      setProblem('Some values need fixing before saving.')
+      focusFirstError(invalid.map((f) => f.id))
       return
     }
     setProblem(null)
-    setNotice(null)
+    hideNotice()
     setConflict(null)
     const body = { run_id: based.runId, base_revision_number: based.revision, values: form.values() }
     try {
       await (kind === 'save' ? save : approval).mutateAsync(body)
       form.clear()
-      setNotice(kind === 'save' ? 'Draft saved. It is not approved yet.' : 'Approved.')
+      showNotice(kind === 'save' ? 'Draft saved. It is not approved yet.' : 'Approved.')
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && (error.code === 'stale_revision' || error.code === 'run_replaced')) {
         setConflict(error.code)
@@ -176,7 +181,7 @@ export default function ReviewPage() {
       form.clear()
       setConflict(null)
       setProblem(null)
-      setNotice(null)
+      hideNotice()
     } catch (error) {
       setProblem(error instanceof Error ? error.message : 'The extraction could not be started.')
     }
@@ -231,7 +236,6 @@ export default function ReviewPage() {
           </Alert>
         )}
         {problem && <Alert severity="error">{problem}</Alert>}
-        {notice && !problem && <Alert severity="success" onClose={() => setNotice(null)}>{notice}</Alert>}
         {!review.can_edit && !rerunning && review.run && (
           <Alert severity="info">You can view this review but not change it.</Alert>
         )}
@@ -288,6 +292,18 @@ export default function ReviewPage() {
           onConfirm={(id) => void confirmRerun(id)}
         />
       )}
+      <Snackbar
+        key={toast?.id}
+        open={Boolean(toast?.open) && !problem}
+        autoHideDuration={5000}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        // Only the timer or the close button dismiss it, not a click elsewhere.
+        onClose={(_event, reason) => reason !== 'clickaway' && hideNotice()}
+      >
+        <Alert severity="success" variant="filled" onClose={hideNotice} sx={{ boxShadow: 6 }}>
+          {toast?.message}
+        </Alert>
+      </Snackbar>
       <Dialog open={discardOpen} onClose={() => setDiscardOpen(false)} aria-labelledby="discard-title">
         <DialogTitle id="discard-title">Discard {form.dirtyIds.length} unsaved changes?</DialogTitle>
         <DialogContent>

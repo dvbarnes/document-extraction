@@ -1,5 +1,6 @@
 import { Box, Button, Chip, MenuItem, Stack, TextField, Typography } from '@mui/material'
 import type { FieldValue, ReviewField } from './api'
+import DateInput from './DateInput'
 import { clientError, isMissing, sameValue, suggestionText } from './form'
 
 type Props = {
@@ -79,15 +80,17 @@ export default function FieldRow({
       </TextField>
     )
   } else if (field.type === 'date') {
-    const iso = /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(Date.parse(text))
     control = (
-      <TextField
-        {...common}
-        type={iso || text === '' ? 'date' : 'text'}
-        placeholder="YYYY-MM-DD"
+      <DateInput
+        id={inputId}
+        label={field.display_name}
         value={text}
-        onChange={(e) => onChange(e.target.value)}
+        required={field.required}
+        disabled={readOnly}
+        error={Boolean(error)}
         helperText={helper}
+        onFocus={onSelect}
+        onChange={onChange}
       />
     )
   } else if (field.type === 'integer' || field.type === 'decimal') {
@@ -134,7 +137,7 @@ export default function FieldRow({
         '& .MuiInputLabel-root': { color: 'text.primary' },
         '& .MuiInputLabel-root.Mui-error': { color: 'error.main' },
         '& .MuiInputLabel-root.Mui-focused': { color: 'primary.main' },
-        '& .MuiInputBase-root': { bgcolor: 'background.paper' },
+        '& .MuiInputBase-root, & .MuiPickersInputBase-root': { bgcolor: 'background.paper' },
       }}
     >
       {control}
@@ -157,16 +160,6 @@ export default function FieldRow({
               · Suggested: {suggestionText(field)}
               {confidence && ` (${confidence})`}
             </Typography>
-            {!readOnly && (
-              <Button
-                size="small"
-                sx={{ minWidth: 0, py: 0 }}
-                aria-label={`Reset ${field.display_name}`}
-                onClick={() => onChange(field.suggestion)}
-              >
-                Reset
-              </Button>
-            )}
           </>
         ) : (
           !missing && confidence && <Typography variant="caption">{confidence}</Typography>
