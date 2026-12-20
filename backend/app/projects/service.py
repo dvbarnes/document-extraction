@@ -2,17 +2,20 @@
 
 import base64
 import binascii
+import json
 import re
 import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
+from typing import Any
 
 from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.documents.service import escape_like
 from app.models import AuditEvent, Workspace, WorkspaceMembership
 
 SLUG_MAX_LENGTH = 100
@@ -60,20 +63,52 @@ class ProjectPage:
     next_cursor: str | None
 
 
-def encode_cursor(created_at: datetime, project_id: uuid.UUID) -> str:
-    raw = f"{created_at.isoformat()}|{project_id}"
+PROJECT_SORTS = ("created_at", "name", "updated_at")
+ROLES = ("owner", "admin", "reviewer", "viewer")
+
+
+class InvalidRoleError(Exception):
+    pass
+
+
+def parse_roles(raw: str | None) -> list[str]:
+    """Split a comma-separated role filter. An unknown role raises InvalidRoleError."""
+    if not raw:
+        return []
+    values = sorted({part.strip() for part in raw.split(",") if part.strip()})
+    if any(value not in ROLES for value in values):
+        raise InvalidRoleError
+    return values
+
+
+def _list_cursor(
+    sort: str, order: str, q: str | None, roles: list[str], value: Any, row_id: uuid.UUID
+) -> str:
+    if isinstance(value, datetime):
+        value = value.isoformat()
+    raw = json.dumps({"s": sort, "o": order, "q": q, "r": roles, "v": value, "i": str(row_id)})
     return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
 
 
-def decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
+def _read_list_cursor(
+    cursor: str, sort: str, order: str, q: str | None, roles: list[str]
+) -> tuple[Any, uuid.UUID]:
+    """Decode a list cursor. One made for another sort or filter is refused."""
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
-        created_at, project_id = base64.urlsafe_b64decode(padded.encode()).decode().split("|")
-        parsed = datetime.fromisoformat(created_at)
-        if parsed.tzinfo is None:
-            raise ValueError("timestamp needs a time zone")
-        return parsed, uuid.UUID(project_id)
-    except (ValueError, binascii.Error, UnicodeDecodeError) as error:
+        data = json.loads(base64.urlsafe_b64decode(padded.encode()).decode())
+        if (data["s"], data["o"], data["q"], data["r"]) != (sort, order, q, roles):
+            raise ValueError("cursor belongs to a different query")
+        value = data["v"]
+        if sort == "name":
+            if not isinstance(value, str):
+                raise ValueError("name must be text")
+        else:
+            value = datetime.fromisoformat(value)
+            if value.tzinfo is None:
+                raise ValueError("timestamp needs a time zone")
+        return value, uuid.UUID(data["i"])
+    except (ValueError, KeyError, TypeError, binascii.Error, UnicodeDecodeError) as error:
         raise InvalidCursorError from error
 
 
@@ -94,27 +129,52 @@ def _row(workspace: Workspace, role: str) -> ProjectRow:
 
 
 def list_projects(
-    session: Session, user_id: uuid.UUID, *, limit: int, cursor: str | None
+    session: Session,
+    user_id: uuid.UUID,
+    *,
+    q: str | None = None,
+    roles: list[str] | None = None,
+    sort: str = "created_at",
+    order: str | None = None,
+    limit: int,
+    cursor: str | None,
 ) -> ProjectPage:
+    """Projects the user belongs to, filtered by name and role, and sorted.
+
+    Names sort A to Z by default, timestamps newest first.
+    """
+    direction = order or ("asc" if sort == "name" else "desc")
+    roles = sorted(set(roles or []))
+    key = {
+        "created_at": Workspace.created_at,
+        "name": Workspace.name,
+        "updated_at": Workspace.updated_at,
+    }[sort]
     statement = (
-        select(Workspace, WorkspaceMembership.role)
+        select(Workspace, WorkspaceMembership.role, key.label("sort_value"))
         .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Workspace.id)
         .where(WorkspaceMembership.user_id == user_id, Workspace.deleted_at.is_(None))
-        .order_by(Workspace.created_at.desc(), Workspace.id.desc())
-        .limit(limit + 1)
     )
+    if q:
+        statement = statement.where(Workspace.name.ilike(f"%{escape_like(q)}%", escape="\\"))
+    if roles:
+        statement = statement.where(WorkspaceMembership.role.in_(roles))
     if cursor is not None:
-        after_at, after_id = decode_cursor(cursor)
-        statement = statement.where(
-            tuple_(Workspace.created_at, Workspace.id) < tuple_(after_at, after_id)
-        )
-    rows = session.execute(statement).all()
+        after_value, after_id = _read_list_cursor(cursor, sort, direction, q, roles)
+        pair = tuple_(key, Workspace.id)
+        after = tuple_(after_value, after_id)
+        statement = statement.where(pair < after if direction == "desc" else pair > after)
+    if direction == "desc":
+        statement = statement.order_by(key.desc(), Workspace.id.desc())
+    else:
+        statement = statement.order_by(key.asc(), Workspace.id.asc())
+    rows = session.execute(statement.limit(limit + 1)).all()
     page = rows[:limit]
     next_cursor = None
     if len(rows) > limit:
-        last = page[-1][0]
-        next_cursor = encode_cursor(last.created_at, last.id)
-    return ProjectPage([_row(w, role) for w, role in page], next_cursor)
+        last = page[-1]
+        next_cursor = _list_cursor(sort, direction, q, roles, last.sort_value, last[0].id)
+    return ProjectPage([_row(w, role) for w, role, _ in page], next_cursor)
 
 
 def get_project(session: Session, user_id: uuid.UUID, project_id: uuid.UUID) -> ProjectRow | None:

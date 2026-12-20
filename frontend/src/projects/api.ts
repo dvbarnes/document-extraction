@@ -4,7 +4,7 @@ export type Project = {
   id: string
   name: string
   description: string | null
-  role: 'owner' | 'admin' | 'reviewer' | 'viewer'
+  role: ProjectRole
   created_at: string
   updated_at: string
 }
@@ -70,8 +70,32 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   throw new ApiError(response.status, code, message, issues, fieldErrors)
 }
 
-export function listProjects(cursor: string | null, signal?: AbortSignal): Promise<ProjectPage> {
-  const params = new URLSearchParams({ limit: '25' })
+export const PROJECT_SORTS = ['created_at', 'name', 'updated_at'] as const
+export type ProjectSort = (typeof PROJECT_SORTS)[number]
+export type SortOrder = 'asc' | 'desc'
+export const PROJECT_ROLES = ['owner', 'admin', 'reviewer', 'viewer'] as const
+export type ProjectRole = (typeof PROJECT_ROLES)[number]
+
+export type ProjectQuery = {
+  q: string
+  role: ProjectRole[]
+  sort: ProjectSort
+  order: SortOrder
+  limit: number
+}
+
+export function listProjects(
+  query: ProjectQuery,
+  cursor: string | null,
+  signal?: AbortSignal,
+): Promise<ProjectPage> {
+  const params = new URLSearchParams({
+    sort: query.sort,
+    order: query.order,
+    limit: String(query.limit),
+  })
+  if (query.q) params.set('q', query.q)
+  if (query.role.length) params.set('role', query.role.join(','))
   if (cursor) params.set('cursor', cursor)
   return request(`/api/projects?${params}`, { signal })
 }

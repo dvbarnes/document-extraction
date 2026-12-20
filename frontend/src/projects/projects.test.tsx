@@ -6,7 +6,16 @@ import { json, mockApi, project, renderApp } from '../test-utils'
 afterEach(() => vi.unstubAllGlobals())
 
 describe('projects list', () => {
-  it('renders projects and loads the next page', async () => {
+  const LIST = '/api/projects'
+  const listCalls = (fetchMock: ReturnType<typeof mockApi>) =>
+    fetchMock.mock.calls
+      .map(([u]) => new URL(String(u), 'http://localhost'))
+      .filter((u) => u.pathname === LIST)
+  // Once sorted, a header's name also includes the sort icon's label.
+  const header = (name: string) =>
+    screen.getByRole('columnheader', { name: new RegExp(`^${name}`) })
+
+  it('renders projects in a grid and pages with the cursor', async () => {
     const fetchMock = mockApi((url) => {
       if (url.searchParams.get('cursor') === 'c2') {
         return json(200, { items: [project(3)], next_cursor: null })
@@ -14,16 +23,100 @@ describe('projects list', () => {
       return json(200, { items: [project(1, 'First one'), project(2)], next_cursor: 'c2' })
     })
     renderApp('/')
-    const list = await screen.findByRole('list', { name: 'Projects' })
-    expect(within(list).getByText('First one')).toBeInTheDocument()
+    const grid = await screen.findByRole('grid', { name: 'Projects' })
+    expect(await within(grid).findByText('First one')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: 'Projects' })).toBeInTheDocument()
+    expect(listCalls(fetchMock).at(-1)?.searchParams.get('sort')).toBe('created_at')
 
-    await userEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await userEvent.click(screen.getByRole('button', { name: /next page/i }))
     expect(await screen.findByText('Project 3')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /next page/i })).toBeDisabled()
+    expect(listCalls(fetchMock).at(-1)?.searchParams.get('cursor')).toBe('c2')
+    await userEvent.click(screen.getByRole('button', { name: /previous page/i }))
+    expect(await screen.findByText('First one')).toBeInTheDocument()
     const urls = fetchMock.mock.calls.map(([u]) => String(u))
-    expect(urls.some((u) => u.includes('cursor=c2'))).toBe(true)
     expect(urls.every((u) => !u.includes('user_id') && !u.includes('workspace_id'))).toBe(true)
+  })
+
+  it('sorts on the server from the column headers and keeps the sort in the URL', async () => {
+    const fetchMock = mockApi(() => json(200, { items: [project(1), project(2)], next_cursor: null }))
+    renderApp('/projects')
+    await screen.findByRole('grid', { name: 'Projects' })
+
+    await userEvent.click(within(header('Name')).getByText('Name'))
+    await waitFor(() => expect(listCalls(fetchMock).at(-1)?.searchParams.get('sort')).toBe('name'))
+    expect(listCalls(fetchMock).at(-1)?.searchParams.get('order')).toBe('asc')
+    expect(screen.getByTestId('location')).toHaveTextContent('sort=name&order=asc')
+
+    await userEvent.click(within(header('Updated')).getByText('Updated'))
+    await waitFor(() =>
+      expect(listCalls(fetchMock).at(-1)?.searchParams.get('sort')).toBe('updated_at'),
+    )
+    expect(listCalls(fetchMock).at(-1)?.searchParams.get('order')).toBe('desc')
+  })
+
+  it('does not offer sorting on description or role', async () => {
+    mockApi(() => json(200, { items: [project(1)], next_cursor: null }))
+    renderApp('/projects')
+    await screen.findByRole('grid', { name: 'Projects' })
+    expect(within(header('Description')).queryByLabelText(/^Sort/)).not.toBeInTheDocument()
+    expect(within(header('Your role')).queryByLabelText(/^Sort/)).not.toBeInTheDocument()
+  })
+
+  it('filters by name from the column menu', async () => {
+    const fetchMock = mockApi((url) =>
+      json(200, { items: url.searchParams.get('q') ? [] : [project(1)], next_cursor: null }),
+    )
+    renderApp('/projects')
+    await screen.findByRole('grid', { name: 'Projects' })
+    await userEvent.click(within(header('Name')).getByLabelText('Name column menu'))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Filter' }))
+    const panel = await screen.findByRole('dialog', { name: 'Show filters' })
+    await userEvent.type(within(panel).getByRole('textbox', { name: 'Value' }), 'zzz')
+    await waitFor(() => expect(listCalls(fetchMock).at(-1)?.searchParams.get('q')).toBe('zzz'))
+    expect(await screen.findByText('No projects match this filter')).toBeInTheDocument()
+    expect(screen.getByTestId('location')).toHaveTextContent('q=zzz')
+
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(await screen.findByRole('button', { name: 'Clear filter' }))
+    expect(await screen.findByText('Project 1')).toBeInTheDocument()
+    expect(listCalls(fetchMock).at(-1)?.searchParams.has('q')).toBe(false)
+    expect(screen.getByTestId('location')).not.toHaveTextContent('q=')
+  })
+
+  it('filters by role from the column menu', async () => {
+    const fetchMock = mockApi(() => json(200, { items: [project(1)], next_cursor: null }))
+    renderApp('/projects')
+    await screen.findByRole('grid', { name: 'Projects' })
+    await userEvent.click(within(header('Your role')).getByLabelText('Your role column menu'))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Filter' }))
+    const panel = await screen.findByRole('dialog', { name: 'Show filters' })
+    await userEvent.click(within(panel).getByPlaceholderText('Filter value'))
+    await userEvent.click(await screen.findByRole('option', { name: 'viewer' }))
+    await waitFor(() => expect(listCalls(fetchMock).at(-1)?.searchParams.get('role')).toBe('viewer'))
+    expect(screen.getByTestId('location')).toHaveTextContent('role=viewer')
+  })
+
+  it('reads the sort, filter and page size from the URL', async () => {
+    const fetchMock = mockApi(() => json(200, { items: [project(1)], next_cursor: null }))
+    renderApp('/projects?q=inv&sort=name&order=desc&limit=50')
+    await screen.findByRole('grid', { name: 'Projects' })
+    const call = listCalls(fetchMock).at(-1)!
+    expect(Object.fromEntries(call.searchParams)).toEqual({
+      q: 'inv',
+      sort: 'name',
+      order: 'desc',
+      limit: '50',
+    })
+    expect(within(header('Name')).getByLabelText('Show filters')).toBeInTheDocument()
+  })
+
+  it('reads a role filter from the URL and ignores unknown roles', async () => {
+    const fetchMock = mockApi(() => json(200, { items: [project(1)], next_cursor: null }))
+    renderApp('/projects?role=admin,boss,viewer')
+    await screen.findByRole('grid', { name: 'Projects' })
+    expect(listCalls(fetchMock).at(-1)?.searchParams.get('role')).toBe('admin,viewer')
+    expect(within(header('Your role')).getByLabelText('Show filters')).toBeInTheDocument()
   })
 
   it('shows the empty state and opens the dialog from it', async () => {
@@ -70,7 +163,7 @@ describe('create project dialog', () => {
     const fetchMock = mockApi(() => json(200, emptyList))
     renderApp('/projects')
     await userEvent.click((await screen.findAllByRole('button', { name: 'Create project' }))[0])
-    await userEvent.type(screen.getByLabelText(/Name/), '   ')
+    await userEvent.type(within(screen.getByRole('dialog')).getByLabelText(/Name/), '   ')
     await userEvent.click(screen.getByRole('button', { name: 'Create' }))
     expect(await screen.findByText('Name is required.')).toBeInTheDocument()
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false)
@@ -80,8 +173,8 @@ describe('create project dialog', () => {
     mockApi(() => json(200, emptyList))
     renderApp('/projects')
     await userEvent.click((await screen.findAllByRole('button', { name: 'Create project' }))[0])
-    const name = screen.getByLabelText(/Name/)
-    const description = screen.getByLabelText(/Description/)
+    const name = within(screen.getByRole('dialog')).getByLabelText(/Name/)
+    const description = within(screen.getByRole('dialog')).getByLabelText(/Description/)
     expect(name).toHaveAttribute('maxlength', '200')
     expect(description).toHaveAttribute('maxlength', '1000')
     expect(screen.getByText('0/200')).toBeInTheDocument()
@@ -103,10 +196,10 @@ describe('create project dialog', () => {
     renderApp('/projects')
     const trigger = (await screen.findAllByRole('button', { name: 'Create project' }))[0]
     await userEvent.click(trigger)
-    const name = screen.getByLabelText(/Name/)
+    const name = within(screen.getByRole('dialog')).getByLabelText(/Name/)
     expect(name).toHaveFocus()
     await userEvent.type(name, '  Project 9  ')
-    await userEvent.type(screen.getByLabelText('Description'), 'desc')
+    await userEvent.type(within(screen.getByRole('dialog')).getByLabelText('Description'), 'desc')
     await userEvent.click(screen.getByRole('button', { name: 'Create' }))
 
     await waitFor(() => expect(screen.getByRole('button', { name: /Create/ })).toBeDisabled())
@@ -129,10 +222,10 @@ describe('create project dialog', () => {
     )
     renderApp('/projects')
     await userEvent.click((await screen.findAllByRole('button', { name: 'Create project' }))[0])
-    await userEvent.type(screen.getByLabelText(/Name/), 'Keep me')
+    await userEvent.type(within(screen.getByRole('dialog')).getByLabelText(/Name/), 'Keep me')
     await userEvent.click(screen.getByRole('button', { name: 'Create' }))
     expect(await screen.findByText('Server says no')).toBeInTheDocument()
-    expect(screen.getByLabelText(/Name/)).toHaveValue('Keep me')
+    expect(within(screen.getByRole('dialog')).getByLabelText(/Name/)).toHaveValue('Keep me')
     expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled()
   })
 
@@ -142,10 +235,10 @@ describe('create project dialog', () => {
     )
     renderApp('/projects')
     await userEvent.click((await screen.findAllByRole('button', { name: 'Create project' }))[0])
-    await userEvent.type(screen.getByLabelText(/Name/), 'Keep me')
+    await userEvent.type(within(screen.getByRole('dialog')).getByLabelText(/Name/), 'Keep me')
     await userEvent.click(screen.getByRole('button', { name: 'Create' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('could not be created')
-    expect(screen.getByLabelText(/Name/)).toHaveValue('Keep me')
+    expect(within(screen.getByRole('dialog')).getByLabelText(/Name/)).toHaveValue('Keep me')
   })
 })
 
@@ -207,6 +300,34 @@ describe('delete from the list', () => {
     expect(screen.getByText('Project 1')).toBeInTheDocument()
     const deleteCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'DELETE')
     expect(String(deleteCall?.[0])).toBe(`/api/projects/${doomed.id}`)
+  })
+
+  it('goes back a page after deleting the last row of a page', async () => {
+    let deleted = false
+    const fetchMock = mockApi((url, init) => {
+      if (init?.method === 'DELETE') {
+        deleted = true
+        return new Response(null, { status: 204 })
+      }
+      if (url.searchParams.get('cursor') === 'c2') {
+        return json(200, { items: deleted ? [] : [project(2)], next_cursor: null })
+      }
+      return json(200, { items: [project(1)], next_cursor: deleted ? null : 'c2' })
+    })
+    renderApp('/projects')
+    await screen.findByText('Project 1')
+    await userEvent.click(screen.getByRole('button', { name: /next page/i }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete Project 2' }))
+    await userEvent.click(
+      within(screen.getByRole('dialog', { name: 'Delete project?' })).getByRole('button', {
+        name: 'Delete',
+      }),
+    )
+    expect(await screen.findByText('Project deleted')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: /next page/i })).toBeDisabled())
+    expect(await screen.findByText('Project 1')).toBeInTheDocument()
+    const last = fetchMock.mock.calls.map(([u]) => String(u)).at(-1)!
+    expect(last).not.toContain('cursor=')
   })
 
   it('shows the delete icon only on projects the user owns', async () => {
@@ -339,8 +460,8 @@ describe('long project text', () => {
     mockApi(() => json(200, { items: [{ ...project(1), name: longName }], next_cursor: null }))
     renderApp('/projects')
 
-    const name = await screen.findByText(longName)
-    expect(name).toHaveAttribute('title', longName)
+    const link = await screen.findByRole('link', { name: longName })
+    expect(link).toHaveTextContent(longName)
     expect(screen.getByRole('button', { name: `Edit ${longName}` })).toBeInTheDocument()
   })
 })

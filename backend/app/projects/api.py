@@ -6,7 +6,7 @@ a user or workspace ID in a body, query or header.
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, StringConstraints, field_validator
@@ -79,15 +79,49 @@ class UpdateProjectRequest(BaseModel):
         return value or None
 
 
-@router.get("", responses=UNAUTHENTICATED)
+@router.get(
+    "",
+    responses={
+        **UNAUTHENTICATED,
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {
+            "description": "invalid_role, invalid_cursor or a malformed parameter"
+        },
+    },
+)
 def list_projects(
     user_id: CurrentUser,
     session: DbSession,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    role: Annotated[str | None, Query(max_length=100)] = None,
+    sort: Literal["created_at", "name", "updated_at"] = "created_at",
+    order: Literal["asc", "desc"] | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     cursor: str | None = None,
 ) -> ProjectList:
+    """Projects of the caller. ``q`` matches part of the name, ignoring case.
+
+    ``role`` is a comma-separated list. ``order`` defaults to A to Z for names
+    and newest first otherwise. A cursor only works with the query that made it.
+    """
     try:
-        page = service.list_projects(session, user_id, limit=limit, cursor=cursor)
+        page = service.list_projects(
+            session,
+            user_id,
+            q=q.strip() if q else None,
+            roles=service.parse_roles(role),
+            sort=sort,
+            order=order,
+            limit=limit,
+            cursor=cursor,
+        )
+    except service.InvalidRoleError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "invalid_role",
+                "message": "Role must be owner, admin, reviewer or viewer.",
+            },
+        ) from None
     except service.InvalidCursorError:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
