@@ -22,9 +22,23 @@ export function suggestionText(field: ReviewField): string {
   return String(s)
 }
 
-/** The one text rule the browser checks before saving; the server decides everything else. */
+/** What the date picker reports while the typed date is incomplete or impossible. */
+export const INVALID_DATE = 'invalid-date'
+
+/** A real calendar date written as YYYY-MM-DD, the only form the server accepts. */
+export function isIsoDate(text: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false
+  const [y, m, d] = text.split('-').map(Number)
+  const date = new Date(Date.UTC(y, m - 1, d))
+  return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d
+}
+
+/** The rules the browser checks before saving; the server decides everything else. */
 export function clientError(field: ReviewField, value: FieldValue): string | null {
   const text = normalize(value)
+  if (field.type === 'date' && typeof text === 'string' && !isIsoDate(text)) {
+    return text === INVALID_DATE ? 'Enter a complete date.' : `“${text}” is not a date. Pick one.`
+  }
   if (field.max_length !== null && typeof text === 'string' && text.length > field.max_length) {
     return `At most ${field.max_length} characters.`
   }

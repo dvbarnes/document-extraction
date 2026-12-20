@@ -129,10 +129,10 @@ export default function ReviewPage() {
 
   async function write(kind: 'save' | 'approve') {
     if (!review?.run || !based) return
-    const tooLong = review.fields.filter((f) => clientError(f, form.valueOf(f)))
-    if (tooLong.length > 0) {
-      setProblem('Some values are too long. Fix them before saving.')
-      focusFirstError(tooLong.map((f) => f.id))
+    const invalid = review.fields.filter((f) => clientError(f, form.valueOf(f)))
+    if (invalid.length > 0) {
+      setProblem('Some values need fixing before saving.')
+      focusFirstError(invalid.map((f) => f.id))
       return
     }
     setProblem(null)

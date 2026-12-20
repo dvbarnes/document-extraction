@@ -187,7 +187,8 @@ describe('rendering', () => {
     await userEvent.click(input(/^Vendor/))
     expect(within(row(VENDOR)).getByText('8/10')).toBeInTheDocument()
     expect(input(/^Total/)).toHaveAttribute('inputmode', 'decimal')
-    expect(screen.getByLabelText(/^Due date/)).toHaveAttribute('type', 'date')
+    expect(screen.getByRole('group', { name: /^Due date/ })).toBeInTheDocument()
+    expect(document.getElementById(`field-${DUE}`)).toHaveValue('01/31/2026')
     expect(screen.getByRole('combobox', { name: 'Paid' })).toBeInTheDocument()
     // A long text field is multi-line.
     expect(input(/^Notes/).tagName).toBe('TEXTAREA')
@@ -273,6 +274,50 @@ describe('editing', () => {
     expect(screen.queryByText(/unsaved change/)).not.toBeInTheDocument()
   })
 
+  it('picks a date from the calendar and saves it as YYYY-MM-DD', async () => {
+    const { bodies } = setup(makeReview({ revision: { revision_number: 1, status: 'draft', created_at: '2026-12-18T10:00:00Z' } }), {
+      put: () => json(200, makeReview({ revision: { revision_number: 2, status: 'draft', created_at: '2026-12-18T11:00:00Z' } })),
+    })
+    await loaded()
+    await userEvent.click(within(row(DUE)).getByRole('button', { name: /Choose date/ }))
+    const calendar = await screen.findByRole('dialog')
+    await userEvent.click(within(calendar).getByRole('gridcell', { name: '15' }))
+    const ok = within(calendar).queryByRole('button', { name: 'OK' })
+    if (ok) await userEvent.click(ok)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(document.getElementById(`field-${DUE}`)).toHaveValue('01/15/2026')
+    expect(within(row(DUE)).getByText(/Suggested: 2026-01-31/)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => expect(bodies('', 'PUT')).toHaveLength(1))
+    expect(bodies('', 'PUT')[0].values[DUE]).toBe('2026-01-15')
+  })
+
+  it('resets a picked date to the suggestion', async () => {
+    setup()
+    await loaded()
+    await userEvent.click(within(row(DUE)).getByRole('button', { name: /Choose date/ }))
+    const calendar = await screen.findByRole('dialog')
+    await userEvent.click(within(calendar).getByRole('gridcell', { name: '15' }))
+    const ok = within(calendar).queryByRole('button', { name: 'OK' })
+    if (ok) await userEvent.click(ok)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await userEvent.click(screen.getByRole('button', { name: 'Reset Due date' }))
+    expect(document.getElementById(`field-${DUE}`)).toHaveValue('01/31/2026')
+    expect(screen.queryByText(/unsaved change/)).not.toBeInTheDocument()
+  })
+
+  it('flags a date that is not YYYY-MM-DD and refuses to save it', async () => {
+    const review = makeReview()
+    review.fields[1] = { ...review.fields[1], suggestion: 'Jan 31 2026', value: 'Jan 31 2026' }
+    const { bodies } = setup(review)
+    await loaded()
+    expect(within(row(DUE)).getByText('“Jan 31 2026” is not a date. Pick one.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    expect(await screen.findByText('Some values need fixing before saving.')).toBeInTheDocument()
+    expect(bodies('', 'PUT')).toHaveLength(0)
+  })
+
   it('shows the counter as an error while over the limit and refuses to save', async () => {
     const review = makeReview()
     review.fields[0] = { ...review.fields[0], suggestion: 'Acme Ltd Holdings', value: 'Acme Ltd Holdings' }
@@ -280,7 +325,7 @@ describe('editing', () => {
     await loaded()
     expect(within(row(VENDOR)).getByText('At most 10 characters.')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Save draft' }))
-    expect(await screen.findByText('Some values are too long. Fix them before saving.')).toBeInTheDocument()
+    expect(await screen.findByText('Some values need fixing before saving.')).toBeInTheDocument()
     expect(bodies('', 'PUT')).toHaveLength(0)
   })
 })
