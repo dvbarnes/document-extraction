@@ -160,16 +160,6 @@ export default function FieldRow({
               · Suggested: {suggestionText(field)}
               {confidence && ` (${confidence})`}
             </Typography>
-            {!readOnly && (
-              <Button
-                size="small"
-                sx={{ minWidth: 0, py: 0 }}
-                aria-label={`Reset ${field.display_name}`}
-                onClick={() => onChange(field.suggestion)}
-              >
-                Reset
-              </Button>
-            )}
           </>
         ) : (
           !missing && confidence && <Typography variant="caption">{confidence}</Typography>

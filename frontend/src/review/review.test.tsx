@@ -228,7 +228,7 @@ describe('rendering', () => {
 })
 
 describe('editing', () => {
-  it('marks edits, counts them and resets to the suggestion', async () => {
+  it('marks edits and counts them, and stops counting once the value is typed back', async () => {
     setup()
     await loaded()
     await userEvent.clear(input(/^Notes/))
@@ -236,8 +236,11 @@ describe('editing', () => {
     expect(within(row(NOTES)).getByText('Edited')).toBeInTheDocument()
     expect(within(row(NOTES)).getByText(/Suggested: See page 1/)).toBeInTheDocument()
     expect(screen.getByText('1 unsaved change')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Reset Notes' }))
-    expect(input(/^Notes/)).toHaveValue('See page 1')
+    // Fields have no reset button.
+    expect(screen.queryByRole('button', { name: /^Reset/ })).not.toBeInTheDocument()
+    await userEvent.clear(input(/^Notes/))
+    await userEvent.type(input(/^Notes/), 'See page 1')
+    expect(within(row(NOTES)).queryByText('Edited')).not.toBeInTheDocument()
     expect(screen.queryByText(/unsaved change/)).not.toBeInTheDocument()
   })
 
@@ -293,7 +296,7 @@ describe('editing', () => {
     expect(bodies('', 'PUT')[0].values[DUE]).toBe('2026-01-15')
   })
 
-  it('resets a picked date to the suggestion', async () => {
+  it('puts a picked date back when changes are discarded', async () => {
     setup()
     await loaded()
     await userEvent.click(within(row(DUE)).getByRole('button', { name: /Choose date/ }))
@@ -302,7 +305,7 @@ describe('editing', () => {
     const ok = within(calendar).queryByRole('button', { name: 'OK' })
     if (ok) await userEvent.click(ok)
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
-    await userEvent.click(screen.getByRole('button', { name: 'Reset Due date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Discard changes' }))
     expect(document.getElementById(`field-${DUE}`)).toHaveValue('01/31/2026')
     expect(screen.queryByText(/unsaved change/)).not.toBeInTheDocument()
   })

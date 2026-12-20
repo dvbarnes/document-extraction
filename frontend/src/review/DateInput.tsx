@@ -22,7 +22,7 @@ const parse = (text: string): Dayjs | null => (isIsoDate(text) ? dayjs(text) : n
 export default function DateInput({ id, label, value, required, disabled, error, helperText, onFocus, onChange }: Props) {
   // The picker's own value, kept here so a half-typed date survives the round
   // trip through the form. It is replaced only when the stored value changes
-  // from outside, such as Reset or Discard changes.
+  // from outside, such as Discard changes.
   const [draft, setDraft] = useState(() => parse(value))
   const [emitted, setEmitted] = useState(value)
   if (value !== emitted) {
