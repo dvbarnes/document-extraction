@@ -72,6 +72,7 @@ export default function DateInput({ id, label, value, required, disabled, error,
           size: 'small',
           slotProps: { inputLabel: { shrink: true } },
         },
+        openPickerButton: { color: 'primary' },
       }}
     />
   )

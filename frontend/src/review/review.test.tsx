@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { json, mockApi, project, renderApp, type Route } from '../test-utils'
@@ -413,6 +413,41 @@ describe('load failures', () => {
 describe('saving', () => {
   const saved = (over: Partial<Review> = {}) =>
     makeReview({ revision: { revision_number: 1, status: 'draft', created_at: '2026-12-18T10:00:00Z' }, ...over })
+
+  it('shows the success message as a toast that closes after 5 seconds unless hovered', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      setup(makeReview(), { put: () => json(200, saved()) })
+      await loaded()
+      await user.type(input(/^Notes/), '!')
+      await user.click(screen.getByRole('button', { name: 'Save draft' }))
+      const toast = await screen.findByText('Draft saved. It is not approved yet.')
+      // Hovering pauses the timer.
+      fireEvent.mouseEnter(toast)
+      act(() => vi.advanceTimersByTime(6000))
+      expect(screen.getByText('Draft saved. It is not approved yet.')).toBeInTheDocument()
+      fireEvent.mouseLeave(toast)
+      act(() => vi.advanceTimersByTime(4000))
+      expect(screen.getByText('Draft saved. It is not approved yet.')).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(2000))
+      await waitFor(() => expect(screen.queryByText('Draft saved. It is not approved yet.')).not.toBeInTheDocument())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('closes the toast with its close button, not with a click elsewhere', async () => {
+    setup(makeReview(), { put: () => json(200, saved()) })
+    await loaded()
+    await userEvent.type(input(/^Notes/), '!')
+    await userEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    const toast = (await screen.findByText('Draft saved. It is not approved yet.')).closest('[role="alert"]') as HTMLElement
+    await userEvent.click(screen.getByRole('heading', { name: 'invoice-7.pdf' }))
+    expect(toast).toBeInTheDocument()
+    await userEvent.click(within(toast).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByText('Draft saved. It is not approved yet.')).not.toBeInTheDocument())
+  })
 
   it('saves a draft against the loaded run and revision, and never shows it as approved', async () => {
     const { bodies } = setup(makeReview(), { put: () => json(200, saved()) })
