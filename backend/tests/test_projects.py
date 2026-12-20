@@ -3,6 +3,7 @@
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -124,6 +125,166 @@ def test_invalid_cursor_is_422(client_a: TestClient) -> None:
     response = client_a.get("/api/projects", params={"cursor": "!!nope"})
     assert response.status_code == 422
     assert response.json()["detail"]["code"] == "invalid_cursor"
+
+
+def seed_projects(
+    sessions: sessionmaker[Session], user_id: uuid.UUID, rows: list[tuple[str, str, int]]
+) -> dict[str, uuid.UUID]:
+    """Insert (name, role, minutes) rows; minutes sets created_at and updated_at."""
+    ids: dict[str, uuid.UUID] = {}
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    with sessions() as session, session.begin():
+        for index, (name, role, minutes) in enumerate(rows):
+            moment = base + timedelta(minutes=minutes)
+            ws = Workspace(name=name, slug=f"s{index}", created_at=moment, updated_at=moment)
+            session.add(ws)
+            session.flush()
+            session.add(WorkspaceMembership(workspace_id=ws.id, user_id=user_id, role=role))
+            ids[name] = ws.id
+    return ids
+
+
+def names(client: TestClient, **params: str | int) -> list[str]:
+    response = client.get("/api/projects", params=params)
+    assert response.status_code == 200, response.text
+    return [p["name"] for p in response.json()["items"]]
+
+
+PROJECT_ROWS = [("Bravo", "owner", 1), ("alpha", "admin", 3), ("Charlie", "viewer", 2)]
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ({}, ["alpha", "Charlie", "Bravo"]),
+        ({"order": "asc"}, ["Bravo", "Charlie", "alpha"]),
+        ({"sort": "created_at", "order": "desc"}, ["alpha", "Charlie", "Bravo"]),
+        ({"sort": "updated_at"}, ["alpha", "Charlie", "Bravo"]),
+        ({"sort": "updated_at", "order": "asc"}, ["Bravo", "Charlie", "alpha"]),
+        ({"sort": "name", "order": "desc"}, ["Charlie", "Bravo", "alpha"]),
+    ],
+)
+def test_sorts_in_both_orders(
+    client_a: TestClient,
+    sessions: sessionmaker[Session],
+    world: World,
+    params: dict[str, str],
+    expected: list[str],
+) -> None:
+    seed_projects(sessions, world.a, PROJECT_ROWS)
+    assert names(client_a, **params) == expected
+
+
+def test_name_sorts_a_to_z_by_default(
+    client_a: TestClient, sessions: sessionmaker[Session], world: World
+) -> None:
+    seed_projects(sessions, world.a, [("Bravo", "owner", 1), ("Alpha", "owner", 2)])
+    assert names(client_a, sort="name") == ["Alpha", "Bravo"]
+
+
+def test_name_search_ignores_case_and_escapes_wildcards(
+    client_a: TestClient, sessions: sessionmaker[Session], world: World
+) -> None:
+    seed_projects(
+        sessions,
+        world.a,
+        [
+            ("100% done", "owner", 1),
+            ("1000 done", "owner", 2),
+            ("a_b", "owner", 3),
+            ("axb", "owner", 4),
+        ],
+    )
+    assert names(client_a, q="DONE", sort="name") == ["1000 done", "100% done"]
+    assert names(client_a, q="%") == ["100% done"]
+    assert names(client_a, q="a_b") == ["a_b"]
+    assert names(client_a, q="nothing") == []
+
+
+def test_role_filter(client_a: TestClient, sessions: sessionmaker[Session], world: World) -> None:
+    seed_projects(sessions, world.a, PROJECT_ROWS)
+    assert names(client_a, role="owner", sort="name") == ["Bravo"]
+    assert names(client_a, role="owner,viewer", sort="name") == ["Bravo", "Charlie"]
+
+
+@pytest.mark.parametrize("role", ["boss", "owner,boss"])
+def test_unknown_role_is_422(client_a: TestClient, role: str) -> None:
+    response = client_a.get("/api/projects", params={"role": role})
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_role"
+
+
+@pytest.mark.parametrize("params", [{"sort": "role"}, {"order": "sideways"}])
+def test_invalid_sort_or_order_is_422(client_a: TestClient, params: dict[str, str]) -> None:
+    assert client_a.get("/api/projects", params=params).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"sort": "name", "order": "asc"},
+        {"sort": "name", "order": "desc"},
+        {"sort": "updated_at"},
+        {"sort": "created_at", "q": "e"},
+        {"sort": "created_at", "role": "owner,admin,viewer"},
+    ],
+)
+def test_paging_through_a_sort_has_no_gaps(
+    client_a: TestClient, sessions: sessionmaker[Session], world: World, params: dict[str, str]
+) -> None:
+    seed_projects(
+        sessions,
+        world.a,
+        [(f"{'Abc'[i % 3]}{i}e", ("owner", "admin", "viewer")[i % 3], i) for i in range(8)],
+    )
+    everything = names(client_a, limit=100, **params)
+    seen: list[str] = []
+    cursor: str | None = None
+    while True:
+        query: dict[str, str | int] = {"limit": 3, **params}
+        if cursor:
+            query["cursor"] = cursor
+        body = client_a.get("/api/projects", params=query).json()
+        seen += [p["name"] for p in body["items"]]
+        cursor = body["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == everything
+    assert len(seen) == len(set(seen)) > 3
+
+
+def test_cursor_is_bound_to_its_query(
+    client_a: TestClient, sessions: sessionmaker[Session], world: World
+) -> None:
+    seed_projects(sessions, world.a, [(f"P{i}", "owner", i) for i in range(4)])
+    cursor = client_a.get("/api/projects", params={"limit": 1, "sort": "name"}).json()[
+        "next_cursor"
+    ]
+    assert cursor
+    for other in [
+        {"sort": "created_at"},
+        {"sort": "name", "order": "desc"},
+        {"sort": "name", "q": "P"},
+        {"sort": "name", "role": "owner"},
+    ]:
+        response = client_a.get("/api/projects", params={**other, "cursor": cursor})
+        assert response.status_code == 422, other
+        assert response.json()["detail"]["code"] == "invalid_cursor"
+    assert (
+        client_a.get("/api/projects", params={"sort": "name", "cursor": cursor}).status_code == 200
+    )
+
+
+def test_list_hides_deleted_and_foreign_projects(
+    client_a: TestClient, sessions: sessionmaker[Session], world: World
+) -> None:
+    ids = seed_projects(sessions, world.a, [("Mine", "owner", 1), ("Gone", "owner", 2)])
+    with sessions() as session, session.begin():
+        gone = session.get(Workspace, ids["Gone"])
+        assert gone is not None
+        gone.deleted_at = func.now()
+    assert names(client_a) == ["Mine"]
+    assert names(client_a, q="B's") == []
 
 
 @pytest.mark.parametrize("limit", [0, 101])
